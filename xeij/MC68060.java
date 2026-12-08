@@ -12,8 +12,7 @@
 
 package xeij;
 
-import java.lang.*;  //Boolean,Character,Class,Comparable,Double,Exception,Float,IllegalArgumentException,Integer,Long,Math,Number,Object,Runnable,SecurityException,String,StringBuilder,System
-import java.util.*;  //ArrayList,Arrays,Calendar,GregorianCalendar,HashMap,Map,Map.Entry,Timer,TimerTask,TreeMap
+import java.util.*;  //Arrays
 
 public class MC68060 {
 
@@ -34,6 +33,9 @@ public class MC68060 {
           XEiJ.regPC0 = t = m60Address = XEiJ.regPC;  //命令の先頭アドレス
           XEiJ.regPC = t + 2;
           //XEiJ.regOC = mmuReadWordZeroOpword (t, XEiJ.regSRS);  //第1オペコード。必ずゼロ拡張すること。pcに奇数が入っていることはないのでアドレスエラーのチェックを省略する
+          if (WPL_ON) {
+            wplStartTime = XEiJ.mpuClockTime;
+          }
           if (XEiJ.regSRS != 0) {  //スーパーバイザモード
             m60FSLW = M60_FSLW_IOMA_OPWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_CODE;
             t = mmuTranslateReadSuperCode (t);
@@ -42,6 +44,9 @@ public class MC68060 {
             m60FSLW = M60_FSLW_IOMA_OPWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_CODE;
             t = mmuTranslateReadUserCode (t);
             XEiJ.regOC = (InstructionBreakPoint.IBP_ON ? InstructionBreakPoint.ibpOp1UserMap : DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[t >>> XEiJ.BUS_PAGE_BITS].mmdRwz (t);
+          }
+          if (WPL_ON) {
+            wplReadTime += XEiJ.mpuClockTime - wplStartTime;
           }
 
           //命令の処理
@@ -4970,7 +4975,14 @@ public class MC68060 {
           //クロックをカウントアップする
           //  オペランドをアクセスした時点ではまだXEiJ.mpuClockTimeが更新されていないのでXEiJ.mpuClockTime<xxxClock
           //  xxxTickを呼び出すときはXEiJ.mpuClockTime>=xxxClock
-          XEiJ.mpuClockTime += XEiJ.mpuModifiedUnit * XEiJ.mpuCycleCount;
+          if (SSD_ON && ssdEnabled) {
+            ssdDispatch ();
+          }
+          if (WPL_ON) {
+            wplCalculate ();
+          } else {
+            XEiJ.mpuClockTime += XEiJ.mpuModifiedUnit * XEiJ.mpuCycleCount;
+          }
           //デバイスを呼び出す
           TickerQueue.tkqRun (XEiJ.mpuClockTime);
           //割り込みを受け付ける
@@ -5297,9 +5309,6 @@ public class MC68060 {
           }
         }  //命令ループ
       } catch (M68kException e) {
-        if (CAT_ON) {
-          catMove16End ();
-        }
         if (M68kException.m6eNumber == M68kException.M6E_WAIT_EXCEPTION) {  //待機例外
           if (irpWaitException ()) {
             continue;
@@ -5511,8 +5520,14 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int z = mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS);  //pcbs
     if (ea < XEiJ.EA_AR) {  //ORI.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       if (XEiJ.DBG_ORI_BYTE_ZERO_D0) {
         if (z == 0 && ea == 0 && XEiJ.dbgOriByteZeroD0) {  //ORI.B #$00,D0
+          if (SSD_ON) {
+            ssdClass = SSD_ONLY;
+          }
           M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
           throw M68kException.m6eSignal;
         }
@@ -5521,9 +5536,15 @@ public class MC68060 {
       z = XEiJ.regRn[ea] |= 255 & z;  //0拡張してからOR
       XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.MPU_TSTB_TABLE[255 & z];  //ccr_tst_byte
     } else if (ea == XEiJ.EA_IM) {  //ORI.B #<data>,CCR
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regCCR |= XEiJ.REG_CCR_MASK & z;
     } else {  //ORI.B #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltByte (ea);
       mmuWriteByteData (a, z |= mmuModifyByteSignData (a, XEiJ.regSRS), XEiJ.regSRS);
@@ -5541,11 +5562,17 @@ public class MC68060 {
   public static void irpOriWord () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //ORI.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       int z = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
       XEiJ.mpuCycleCount++;
       z = XEiJ.regRn[ea] |= (char) z;  //0拡張してからOR
       XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | (char) z - 1 >> 31 & XEiJ.REG_CCR_Z | ((short) z < 0 ? XEiJ.REG_CCR_N : 0);  //ccr_tst_word
     } else if (ea == XEiJ.EA_IM) {  //ORI.W #<data>,SR
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (XEiJ.regSRS == 0) {  //ユーザモードのとき
         M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
         throw M68kException.m6eSignal;
@@ -5554,6 +5581,9 @@ public class MC68060 {
       XEiJ.mpuCycleCount += 5;
       irpSetSR (XEiJ.regSRT1 | XEiJ.regSRS | XEiJ.regSRM | XEiJ.regSRI | XEiJ.regCCR | mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, 1));  //pcws。特権違反チェックが先
     } else {  //ORI.W #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       int z = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
       XEiJ.mpuCycleCount++;
       int a = efaMltWord (ea);
@@ -5573,9 +5603,15 @@ public class MC68060 {
     int y = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS);  //pcls
     int z;
     if (ea < XEiJ.EA_AR) {  //ORI.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       z = XEiJ.regRn[ea] |= y;
     } else {  //ORI.L #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltLong (ea);
       mmuWriteLongData (a, z = mmuModifyLongData (a, XEiJ.regSRS) | y, XEiJ.regSRS);
@@ -5622,10 +5658,16 @@ public class MC68060 {
   public static void irpCmp2Chk2Byte () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //BITREV.L Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int x = XEiJ.regRn[ea];
       XEiJ.regRn[ea] = XEiJ.MPU_BITREV_TABLE_0[x & 2047] | XEiJ.MPU_BITREV_TABLE_1[x << 10 >>> 21] | XEiJ.MPU_BITREV_TABLE_2[x >>> 22];
     } else {  //CMP2/CHK2.B <ea>,Rn
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
@@ -5642,9 +5684,15 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9;  //qqq
     if (ea >> 3 == XEiJ.MMM_AR) {  //MOVEP.W (d16,Ar),Dq
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
       throw M68kException.m6eSignal;
     } else {  //BTST.L Dq,Dr/<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int y = XEiJ.regRn[qqq];
       if (ea < XEiJ.EA_AR) {  //BTST.L Dq,Dr
         XEiJ.mpuCycleCount++;
@@ -5667,9 +5715,15 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9;  //qqq
     if (ea >> 3 == XEiJ.MMM_AR) {  //MOVEP.L (d16,Ar),Dq
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
       throw M68kException.m6eSignal;
     } else {  //BCHG.L Dq,Dr/<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int x;
       int y = XEiJ.regRn[qqq];
       if (ea < XEiJ.EA_AR) {  //BCHG.L Dq,Dr
@@ -5695,9 +5749,15 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int y = XEiJ.regRn[XEiJ.regOC >> 9];  //qqq
     if (ea >> 3 == XEiJ.MMM_AR) {  //MOVEP.W Dq,(d16,Ar)
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
       throw M68kException.m6eSignal;
     } else {  //BCLR.L Dq,Dr/<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int x;
       if (ea < XEiJ.EA_AR) {  //BCLR.L Dq,Dr
         XEiJ.mpuCycleCount++;
@@ -5722,9 +5782,15 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int y = XEiJ.regRn[XEiJ.regOC >> 9];  //qqq
     if (ea >> 3 == XEiJ.MMM_AR) {  //MOVEP.L Dq,(d16,Ar)
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
       throw M68kException.m6eSignal;
     } else {  //BSET.L Dq,Dr/<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int x;
       if (ea < XEiJ.EA_AR) {  //BSET.L Dq,Dr
         XEiJ.mpuCycleCount++;
@@ -5749,13 +5815,22 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int z = mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS);  //pcbs
     if (ea < XEiJ.EA_AR) {  //ANDI.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       z = XEiJ.regRn[ea] &= ~255 | z;  //1拡張してからAND
       XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.MPU_TSTB_TABLE[255 & z];  //ccr_tst_byte
     } else if (ea == XEiJ.EA_IM) {  //ANDI.B #<data>,CCR
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regCCR &= z;
     } else {  //ANDI.B #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltByte (ea);
       mmuWriteByteData (a, z &= mmuModifyByteSignData (a, XEiJ.regSRS), XEiJ.regSRS);
@@ -5773,11 +5848,17 @@ public class MC68060 {
   public static void irpAndiWord () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //ANDI.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       int z = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
       XEiJ.mpuCycleCount++;
       z = XEiJ.regRn[ea] &= ~65535 | z;  //1拡張してからAND
       XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | (char) z - 1 >> 31 & XEiJ.REG_CCR_Z | ((short) z < 0 ? XEiJ.REG_CCR_N : 0);  //ccr_tst_word
     } else if (ea == XEiJ.EA_IM) {  //ANDI.W #<data>,SR
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (XEiJ.regSRS == 0) {  //ユーザモードのとき
         M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
         throw M68kException.m6eSignal;
@@ -5786,6 +5867,9 @@ public class MC68060 {
       XEiJ.mpuCycleCount += 12;
       irpSetSR ((XEiJ.regSRT1 | XEiJ.regSRS | XEiJ.regSRM | XEiJ.regSRI | XEiJ.regCCR) & mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, 1));  //pcws。特権違反チェックが先
     } else {  //ANDI.W #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       int z = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
       XEiJ.mpuCycleCount++;
       int a = efaMltWord (ea);
@@ -5805,9 +5889,15 @@ public class MC68060 {
     int y = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS);  //pcls
     int z;
     if (ea < XEiJ.EA_AR) {  //ANDI.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       z = XEiJ.regRn[ea] &= y;
     } else {  //ANDI.L #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltLong (ea);
       mmuWriteLongData (a, z = mmuModifyLongData (a, XEiJ.regSRS) & y, XEiJ.regSRS);
@@ -5854,9 +5944,15 @@ public class MC68060 {
   public static void irpCmp2Chk2Word () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //BYTEREV.L Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regRn[ea] = Integer.reverseBytes (XEiJ.regRn[ea]);
     } else {  //CMP2/CHK2.W <ea>,Rn
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
@@ -5874,9 +5970,15 @@ public class MC68060 {
     int y = mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS);  //pcbs
     int z;
     if (ea < XEiJ.EA_AR) {  //SUBI.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       z = (byte) (XEiJ.regRn[ea] = ~0xff & (x = XEiJ.regRn[ea]) | 0xff & (x = (byte) x) - y);
     } else {  //SUBI.B #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltByte (ea);
       mmuWriteByteData (a, z = (byte) ((x = mmuModifyByteSignData (a, XEiJ.regSRS)) - y), XEiJ.regSRS);
@@ -5898,9 +6000,15 @@ public class MC68060 {
     int y = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
     int z;
     if (ea < XEiJ.EA_AR) {  //SUBI.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       z = (short) (XEiJ.regRn[ea] = ~0xffff & (x = XEiJ.regRn[ea]) | (char) ((x = (short) x) - y));
     } else {  //SUBI.W #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltWord (ea);
       mmuWriteWordData (a, z = (short) ((x = mmuModifyWordSignData (a, XEiJ.regSRS)) - y), XEiJ.regSRS);
@@ -5922,9 +6030,15 @@ public class MC68060 {
     int y = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS);  //pcls
     int z;
     if (ea < XEiJ.EA_AR) {  //SUBI.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regRn[ea] = z = (x = XEiJ.regRn[ea]) - y;
     } else {  //SUBI.L #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltLong (ea);
       mmuWriteLongData (a, z = (x = mmuModifyLongData (a, XEiJ.regSRS)) - y, XEiJ.regSRS);
@@ -5972,11 +6086,17 @@ public class MC68060 {
   public static void irpCmp2Chk2Long () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //FF1.L Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int z = XEiJ.regRn[ea];
       XEiJ.regRn[ea] = Integer.numberOfLeadingZeros (z);
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X);  //ccr_tst
     } else {  //CMP2/CHK2.L <ea>,Rn
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
@@ -5993,9 +6113,15 @@ public class MC68060 {
     int y = mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS);  //pcbs
     int z;
     if (ea < XEiJ.EA_AR) {  //ADDI.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       z = (byte) (XEiJ.regRn[ea] = ~0xff & (x = XEiJ.regRn[ea]) | 0xff & (x = (byte) x) + y);
     } else {  //ADDI.B #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltByte (ea);
       mmuWriteByteData (a, z = (byte) ((x = mmuModifyByteSignData (a, XEiJ.regSRS)) + y), XEiJ.regSRS);
@@ -6016,9 +6142,15 @@ public class MC68060 {
     int y = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
     int z;
     if (ea < XEiJ.EA_AR) {  //ADDI.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       z = (short) (XEiJ.regRn[ea] = ~0xffff & (x = XEiJ.regRn[ea]) | (char) ((x = (short) x) + y));
     } else {  //ADDI.W #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltWord (ea);
       mmuWriteWordData (a, z = (short) ((x = mmuModifyWordSignData (a, XEiJ.regSRS)) + y), XEiJ.regSRS);
@@ -6039,9 +6171,15 @@ public class MC68060 {
     int y = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS);  //pcls
     int z;
     if (ea < XEiJ.EA_AR) {  //ADDI.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regRn[ea] = z = (x = XEiJ.regRn[ea]) + y;
     } else {  //ADDI.L #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltLong (ea);
       mmuWriteLongData (a, z = (x = mmuModifyLongData (a, XEiJ.regSRS)) + y, XEiJ.regSRS);
@@ -6058,6 +6196,9 @@ public class MC68060 {
   //BTST.L #<data>,Dr                               |-|012346|-|--U--|--*--|D         |0000_100_000_000_rrr-{data}
   //BTST.B #<data>,<ea>                             |-|012346|-|--U--|--*--|  M+-WXZP |0000_100_000_mmm_rrr-{data}
   public static void irpBtstImm () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_UNTIL;
+    }
     int ea = XEiJ.regOC & 63;
     int y = mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS);  //pcbs
     if (ea < XEiJ.EA_AR) {  //BTST.L #<data>,Dr
@@ -6076,6 +6217,9 @@ public class MC68060 {
   //BCHG.L #<data>,Dr                               |-|012346|-|--U--|--*--|D         |0000_100_001_000_rrr-{data}
   //BCHG.B #<data>,<ea>                             |-|012346|-|--U--|--*--|  M+-WXZ  |0000_100_001_mmm_rrr-{data}
   public static void irpBchgImm () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_UNTIL;
+    }
     int ea = XEiJ.regOC & 63;
     int x;
     int y = mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS);  //pcbs
@@ -6097,6 +6241,9 @@ public class MC68060 {
   //BCLR.L #<data>,Dr                               |-|012346|-|--U--|--*--|D         |0000_100_010_000_rrr-{data}
   //BCLR.B #<data>,<ea>                             |-|012346|-|--U--|--*--|  M+-WXZ  |0000_100_010_mmm_rrr-{data}
   public static void irpBclrImm () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_UNTIL;
+    }
     int ea = XEiJ.regOC & 63;
     int x;
     int y = mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS);  //pcbs
@@ -6118,6 +6265,9 @@ public class MC68060 {
   //BSET.L #<data>,Dr                               |-|012346|-|--U--|--*--|D         |0000_100_011_000_rrr-{data}
   //BSET.B #<data>,<ea>                             |-|012346|-|--U--|--*--|  M+-WXZ  |0000_100_011_mmm_rrr-{data}
   public static void irpBsetImm () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_UNTIL;
+    }
     int ea = XEiJ.regOC & 63;
     int x;
     int y = mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS);  //pcbs
@@ -6143,13 +6293,22 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int z = mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS);  //pcbs
     if (ea < XEiJ.EA_AR) {  //EORI.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       z = XEiJ.regRn[ea] ^= 255 & z;  //0拡張してからEOR
       XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.MPU_TSTB_TABLE[255 & z];  //ccr_tst_byte
     } else if (ea == XEiJ.EA_IM) {  //EORI.B #<data>,CCR
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regCCR ^= XEiJ.REG_CCR_MASK & z;
     } else {  //EORI.B #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltByte (ea);
       mmuWriteByteData (a, z ^= mmuModifyByteSignData (a, XEiJ.regSRS), XEiJ.regSRS);
@@ -6167,11 +6326,17 @@ public class MC68060 {
   public static void irpEoriWord () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //EORI.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       int z = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
       XEiJ.mpuCycleCount++;
       z = XEiJ.regRn[ea] ^= (char) z;  //0拡張してからEOR
       XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | (char) z - 1 >> 31 & XEiJ.REG_CCR_Z | ((short) z < 0 ? XEiJ.REG_CCR_N : 0);  //ccr_tst_word
     } else if (ea == XEiJ.EA_IM) {  //EORI.W #<data>,SR
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (XEiJ.regSRS == 0) {  //ユーザモードのとき
         M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
         throw M68kException.m6eSignal;
@@ -6180,6 +6345,9 @@ public class MC68060 {
       XEiJ.mpuCycleCount += 12;
       irpSetSR ((XEiJ.regSRT1 | XEiJ.regSRS | XEiJ.regSRM | XEiJ.regSRI | XEiJ.regCCR) ^ mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, 1));  //pcws。特権違反チェックが先
     } else {  //EORI.W #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       int z = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
       XEiJ.mpuCycleCount++;
       int a = efaMltWord (ea);
@@ -6199,9 +6367,15 @@ public class MC68060 {
     int y = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS);  //pcls
     int z;
     if (ea < XEiJ.EA_AR) {  //EORI.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       z = XEiJ.regRn[ea] ^= y;
     } else {  //EORI.L #<data>,<mem>
+      if (SSD_ON) {
+        ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltLong (ea);
       mmuWriteLongData (a, z = mmuModifyLongData (a, XEiJ.regSRS) ^ y, XEiJ.regSRS);
@@ -6217,8 +6391,14 @@ public class MC68060 {
   public static void irpCasByte () throws M68kException {
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0000_000_111_000_111) != 0) {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
       throw M68kException.m6eSignal;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
     }
     int c = w & 7;
     int y = (byte) XEiJ.regRn[c];  //y=Dc
@@ -6248,6 +6428,9 @@ public class MC68060 {
   public static void irpCmpiByte () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int x;
     int y = mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS);  //pcbs
     int z = (byte) ((x = ea < XEiJ.EA_AR ? (byte) XEiJ.regRn[ea] : mmuReadByteSignData (efaMemByte (ea), XEiJ.regSRS)) - y);  //アドレッシングモードに注意
@@ -6265,6 +6448,9 @@ public class MC68060 {
   public static void irpCmpiWord () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int x;
     int y = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
     int z = (short) ((x = ea < XEiJ.EA_AR ? (short) XEiJ.regRn[ea] : mmuReadWordSignData (efaMemWord (ea), XEiJ.regSRS)) - y);  //アドレッシングモードに注意
@@ -6281,6 +6467,9 @@ public class MC68060 {
   //CMP.L #<data>,<ea>                              |A|--2346|-|-UUUU|-****|  M+-WXZP |0000_110_010_mmm_rrr-{data}  [CMPI.L #<data>,<ea>]
   public static void irpCmpiLong () throws M68kException {
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int x;
     int y = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS);  //pcls
     int z;
@@ -6305,9 +6494,15 @@ public class MC68060 {
   public static void irpCasWord () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea == XEiJ.EA_IM) {  //CAS2.W Dc1:Dc2,Du1:Du2,(Rn1):(Rn2)
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
       throw M68kException.m6eSignal;
     } else {  //CAS.W Dc,Du,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz
       if ((w & ~0b0000_000_111_000_111) != 0) {
         M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
@@ -6354,6 +6549,9 @@ public class MC68060 {
   //  DFC=1,2,5,6はアドレス変換あり、DFC=0,3,4はアドレス変換なし、
   //  DFC=7はCPU空間なのでコプロセッサが割り当てられている領域以外はバスエラーになる
   public static void irpMovesByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz
     if (w << -11 != 0) {
       M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
@@ -6379,6 +6577,9 @@ public class MC68060 {
       MemoryMappedDevice[] mm = (DataBreakPoint.DBP_ON ?
                                  supervisor ? DataBreakPoint.dbpSuperMap : DataBreakPoint.dbpUserMap :
                                  supervisor ? XEiJ.busSuperMap : XEiJ.busUserMap);
+      if (WPL_ON) {
+        wplStartTime = XEiJ.mpuClockTime;
+      }
       int z;
       //    01234567
       if (0b01100110 << 24 << sfc < 0) {  //SFC=1,2,5,6。アドレス変換あり
@@ -6404,6 +6605,9 @@ public class MC68060 {
           throw M68kException.m6eSignal;
         }
       }
+      if (WPL_ON) {
+        wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+      }
       if (n < 8) {  //MOVES.B <ea>,Dn
         XEiJ.regRn[n] = XEiJ.regRn[n] & ~255 | z;
       } else {  //MOVES.B <ea>,An
@@ -6421,6 +6625,9 @@ public class MC68060 {
       MemoryMappedDevice mm[] = (DataBreakPoint.DBP_ON ?
                                  supervisor ? DataBreakPoint.dbpSuperMap : DataBreakPoint.dbpUserMap :
                                  supervisor ? XEiJ.busSuperMap : XEiJ.busUserMap);
+      if (WPL_ON) {
+        wplStartTime = XEiJ.mpuClockTime;
+      }
       int z = XEiJ.regRn[n];
       //    01234567
       if (0b01100110 << 24 << dfc < 0) {  //DFC=1,2,5,6。アドレス変換あり
@@ -6446,6 +6653,9 @@ public class MC68060 {
           throw M68kException.m6eSignal;
         }
       }
+      if (WPL_ON) {
+        wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+      }
     }
   }  //irpMovesByte
 
@@ -6466,6 +6676,9 @@ public class MC68060 {
   //  DFC=1,2,5,6はアドレス変換あり、DFC=0,3,4はアドレス変換なし、
   //  DFC=7はCPU空間なのでコプロセッサが割り当てられている領域以外はバスエラーになる
   public static void irpMovesWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz
     if (w << -11 != 0) {
       M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
@@ -6491,6 +6704,9 @@ public class MC68060 {
       MemoryMappedDevice[] mm = (DataBreakPoint.DBP_ON ?
                                  supervisor ? DataBreakPoint.dbpSuperMap : DataBreakPoint.dbpUserMap :
                                  supervisor ? XEiJ.busSuperMap : XEiJ.busUserMap);
+      if (WPL_ON) {
+        wplStartTime = XEiJ.mpuClockTime;
+      }
       int z;
       //    01234567
       if (0b01100110 << 24 << sfc < 0) {  //SFC=1,2,5,6。アドレス変換あり
@@ -6541,6 +6757,9 @@ public class MC68060 {
           throw M68kException.m6eSignal;
         }
       }
+      if (WPL_ON) {
+        wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+      }
       if (n < 8) {  //MOVES.W <ea>,Dn
         XEiJ.regRn[n] = XEiJ.regRn[n] & ~65535 | z;
       } else {  //MOVES.W <ea>,An
@@ -6558,6 +6777,9 @@ public class MC68060 {
       MemoryMappedDevice[] mm = (DataBreakPoint.DBP_ON ?
                                  supervisor ? DataBreakPoint.dbpSuperMap : DataBreakPoint.dbpUserMap :
                                  supervisor ? XEiJ.busSuperMap : XEiJ.busUserMap);
+      if (WPL_ON) {
+        wplStartTime = XEiJ.mpuClockTime;
+      }
       int z = XEiJ.regRn[n];
       //    01234567
       if (0b01100110 << 24 << dfc < 0) {  //DFC=1,2,5,6。アドレス変換あり
@@ -6608,6 +6830,9 @@ public class MC68060 {
           throw M68kException.m6eSignal;
         }
       }
+      if (WPL_ON) {
+        wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+      }
     }
   }  //irpMovesWord
 
@@ -6626,6 +6851,9 @@ public class MC68060 {
   //  DFC=1,2,5,6はアドレス変換あり、DFC=0,3,4はアドレス変換なし、
   //  DFC=7はCPU空間なのでコプロセッサが割り当てられている領域以外はバスエラーになる
   public static void irpMovesLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz
     if (w << -11 != 0) {
       M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
@@ -6651,6 +6879,9 @@ public class MC68060 {
       MemoryMappedDevice[] mm = (DataBreakPoint.DBP_ON ?
                                  supervisor ? DataBreakPoint.dbpSuperMap : DataBreakPoint.dbpUserMap :
                                  supervisor ? XEiJ.busSuperMap : XEiJ.busUserMap);
+      if (WPL_ON) {
+        wplStartTime = XEiJ.mpuClockTime;
+      }
       int z;
       //    01234567
       if (0b01100110 << 24 << sfc < 0) {  //SFC=1,2,5,6。アドレス変換あり
@@ -6730,6 +6961,9 @@ public class MC68060 {
           throw M68kException.m6eSignal;
         }
       }
+      if (WPL_ON) {
+        wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+      }
       XEiJ.regRn[n] = z;
       if (MMU_DEBUG_COMMAND) {
         System.out.printf ("%08x movesReadLong(%d,0x%08x)=0x%08x\n", XEiJ.regPC0, sfc, a, XEiJ.regRn[n]);
@@ -6743,6 +6977,9 @@ public class MC68060 {
       MemoryMappedDevice[] mm = (DataBreakPoint.DBP_ON ?
                                  supervisor ? DataBreakPoint.dbpSuperMap : DataBreakPoint.dbpUserMap :
                                  supervisor ? XEiJ.busSuperMap : XEiJ.busUserMap);
+      if (WPL_ON) {
+        wplStartTime = XEiJ.mpuClockTime;
+      }
       int z = XEiJ.regRn[n];
       //    01234567
       if (0b01100110 << 24 << dfc < 0) {  //DFC=1,2,5,6。アドレス変換あり
@@ -6822,6 +7059,9 @@ public class MC68060 {
           throw M68kException.m6eSignal;
         }
       }
+      if (WPL_ON) {
+        wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+      }
     }
   }  //irpMovesLong
 
@@ -6832,6 +7072,9 @@ public class MC68060 {
   //CAS.L Dc,Du,<ea>                                |-|--2346|-|-UUUU|-****|  M+-WXZ  |0000_111_011_mmm_rrr-0000000uuu000ccc        (68060 software emulate misaligned <ea>)
   //CAS2.L Dc1:Dc2,Du1:Du2,(Rn1):(Rn2)              |-|--234S|-|-UUUU|-****|          |0000_111_011_111_100-rnnn000uuu000ccc(1)-rnnn_000_uuu_000_ccc(2)
   public static void irpCasLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int ea = XEiJ.regOC & 63;
     if (ea == XEiJ.EA_IM) {  //CAS2.L Dc1:Dc2,Du1:Du2,(Rn1):(Rn2)
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
@@ -6872,6 +7115,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVE.B <ea>,Dq                                  |-|012346|-|-UUUU|-**00|D M+-WXZPI|0001_qqq_000_mmm_rrr
   public static void irpMoveToDRByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
@@ -6888,6 +7134,9 @@ public class MC68060 {
   public static void irpMoveToMMByte () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS) : mmuReadByteSignData (efaAnyByte (ea), XEiJ.regSRS);  //pcbs。イミディエイトを分離。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0001_000 - 8);
     int a = m60Address = XEiJ.regRn[aqq];
@@ -6903,6 +7152,9 @@ public class MC68060 {
   public static void irpMoveToMPByte () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS) : mmuReadByteSignData (efaAnyByte (ea), XEiJ.regSRS);  //pcbs。イミディエイトを分離。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0001_000 - 8);
     int a;
@@ -6925,6 +7177,9 @@ public class MC68060 {
   public static void irpMoveToMNByte () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS) : mmuReadByteSignData (efaAnyByte (ea), XEiJ.regSRS);  //pcbs。イミディエイトを分離。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0001_000 - 8);
     int a;
@@ -6947,6 +7202,9 @@ public class MC68060 {
   public static void irpMoveToMWByte () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS) : mmuReadByteSignData (efaAnyByte (ea), XEiJ.regSRS);  //pcbs。イミディエイトを分離。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0001_000 - 8);
     int t = XEiJ.regRn[aqq];  //ベースレジスタ
@@ -6963,6 +7221,9 @@ public class MC68060 {
   public static void irpMoveToMXByte () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS) : mmuReadByteSignData (efaAnyByte (ea), XEiJ.regSRS);  //pcbs。イミディエイトを分離。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0001_000 - 8);
     int a;
@@ -7007,6 +7268,9 @@ public class MC68060 {
   public static void irpMoveToZWByte () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS) : mmuReadByteSignData (efaAnyByte (ea), XEiJ.regSRS);  //pcbs。イミディエイトを分離
     int a = m60Address = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
     mmuWriteByteData (a, z, XEiJ.regSRS);
@@ -7021,6 +7285,9 @@ public class MC68060 {
   public static void irpMoveToZLByte () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS) : mmuReadByteSignData (efaAnyByte (ea), XEiJ.regSRS);  //pcbs。イミディエイトを分離
     int a = m60Address = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS);
     mmuWriteByteData (a, z, XEiJ.regSRS);
@@ -7033,6 +7300,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVE.L <ea>,Dq                                  |-|012346|-|-UUUU|-**00|DAM+-WXZPI|0010_qqq_000_mmm_rrr
   public static void irpMoveToDRLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int z;
@@ -7047,6 +7317,9 @@ public class MC68060 {
   //MOVEA.L <ea>,Aq                                 |-|012346|-|-----|-----|DAM+-WXZPI|0010_qqq_001_mmm_rrr
   //MOVE.L <ea>,Aq                                  |A|012346|-|-----|-----|DAM+-WXZPI|0010_qqq_001_mmm_rrr [MOVEA.L <ea>,Aq]
   public static void irpMoveaLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     XEiJ.regRn[(XEiJ.regOC >> 9) - (16 - 8)] = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離。このr[ea]はデータレジスタまたはアドレスレジスタ。右辺でAqが変化する可能性があることに注意
@@ -7060,6 +7333,9 @@ public class MC68060 {
   public static void irpMoveToMMLong () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離。このr[ea]はデータレジスタまたはアドレスレジスタ。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0010_000 - 8);
     int a = m60Address = XEiJ.regRn[aqq];
@@ -7075,6 +7351,9 @@ public class MC68060 {
   public static void irpMoveToMPLong () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離。このr[ea]はデータレジスタまたはアドレスレジスタ。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0010_000 - 8);
     m60Incremented += 4L << (aqq << 3);  //longのシフトカウントは6bitでマスクされる
@@ -7091,6 +7370,9 @@ public class MC68060 {
   public static void irpMoveToMNLong () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離。このr[ea]はデータレジスタまたはアドレスレジスタ。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0010_000 - 8);
     m60Incremented -= 4L << (aqq << 3);  //longのシフトカウントは6bitでマスクされる
@@ -7107,6 +7389,9 @@ public class MC68060 {
   public static void irpMoveToMWLong () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離。このr[ea]はデータレジスタまたはアドレスレジスタ。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0010_000 - 8);
     int t = XEiJ.regRn[aqq];  //ベースレジスタ
@@ -7123,6 +7408,9 @@ public class MC68060 {
   public static void irpMoveToMXLong () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離。このr[ea]はデータレジスタまたはアドレスレジスタ。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0010_000 - 8);
     int t = XEiJ.regRn[aqq];  //ベースレジスタ
@@ -7167,6 +7455,9 @@ public class MC68060 {
   public static void irpMoveToZWLong () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離。このr[ea]はデータレジスタまたはアドレスレジスタ
     int a = m60Address = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
     mmuWriteLongData (a, z, XEiJ.regSRS);
@@ -7181,6 +7472,9 @@ public class MC68060 {
   public static void irpMoveToZLLong () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離。このr[ea]はデータレジスタまたはアドレスレジスタ
     int a = m60Address = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS);
     mmuWriteLongData (a, z, XEiJ.regSRS);
@@ -7193,6 +7487,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVE.W <ea>,Dq                                  |-|012346|-|-UUUU|-**00|DAM+-WXZPI|0011_qqq_000_mmm_rrr
   public static void irpMoveToDRWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
@@ -7211,6 +7508,9 @@ public class MC68060 {
   //MOVEA.W <ea>,Aq
   //  ワードデータをロングに符号拡張してAqの全体を更新する
   public static void irpMoveaWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     XEiJ.regRn[XEiJ.regOC >> 9 & 15] = ea < XEiJ.EA_MM ? (short) XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS);  //符号拡張して32bit全部書き換える。pcws。イミディエイトを分離。このr[ea]はデータレジスタまたはアドレスレジスタ。右辺でAqが変化する可能性があることに注意
@@ -7224,6 +7524,9 @@ public class MC68060 {
   public static void irpMoveToMMWord () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS);  //pcws。イミディエイトを分離。このr[ea]はデータレジスタまたはアドレスレジスタ。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0011_000 - 8);
     int a = m60Address = XEiJ.regRn[aqq];
@@ -7239,6 +7542,9 @@ public class MC68060 {
   public static void irpMoveToMPWord () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS);  //このr[ea]はデータレジスタまたはアドレスレジスタ。pcws。イミディエイトを分離。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0011_000 - 8);
     m60Incremented += 2L << (aqq << 3);  //longのシフトカウントは6bitでマスクされる
@@ -7255,6 +7561,9 @@ public class MC68060 {
   public static void irpMoveToMNWord () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS);  //このr[ea]はデータレジスタまたはアドレスレジスタ。pcws。イミディエイトを分離。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0011_000 - 8);
     m60Incremented -= 2L << (aqq << 3);  //longのシフトカウントは6bitでマスクされる
@@ -7271,6 +7580,9 @@ public class MC68060 {
   public static void irpMoveToMWWord () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS);  //このr[ea]はデータレジスタまたはアドレスレジスタ。pcws。イミディエイトを分離。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0011_000 - 8);
     int t = XEiJ.regRn[aqq];  //ベースレジスタ
@@ -7287,6 +7599,9 @@ public class MC68060 {
   public static void irpMoveToMXWord () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS);  //このr[ea]はデータレジスタまたはアドレスレジスタ。pcws。イミディエイトを分離。ここでAqが変化する可能性があることに注意
     int aqq = (XEiJ.regOC >> 9) - (0b0011_000 - 8);
     int t = XEiJ.regRn[aqq];  //ベースレジスタ
@@ -7331,6 +7646,9 @@ public class MC68060 {
   public static void irpMoveToZWWord () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS);  //このr[ea]はデータレジスタまたはアドレスレジスタ。pcws。イミディエイトを分離
     int a = m60Address = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
     mmuWriteWordData (a, z, XEiJ.regSRS);
@@ -7345,6 +7663,9 @@ public class MC68060 {
   public static void irpMoveToZLWord () throws M68kException {
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
+    if (SSD_ON) {
+      ssdClass = ea < XEiJ.EA_MW ? SSD_BOTH : SSD_UNTIL;
+    }
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS);  //このr[ea]はデータレジスタまたはアドレスレジスタ。pcws。イミディエイトを分離
     int a = m60Address = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS);
     mmuWriteWordData (a, z, XEiJ.regSRS);
@@ -7357,6 +7678,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //NEGX.B <ea>                                     |-|012346|-|*UUUU|*****|D M+-WXZ  |0100_000_000_mmm_rrr
   public static void irpNegxByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int ea = XEiJ.regOC & 63;
     int y;
     int z;
@@ -7379,6 +7703,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //NEGX.W <ea>                                     |-|012346|-|*UUUU|*****|D M+-WXZ  |0100_000_001_mmm_rrr
   public static void irpNegxWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int ea = XEiJ.regOC & 63;
     int y;
     int z;
@@ -7401,6 +7728,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //NEGX.L <ea>                                     |-|012346|-|*UUUU|*****|D M+-WXZ  |0100_000_010_mmm_rrr
   public static void irpNegxLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int ea = XEiJ.regOC & 63;
     int y;
     int z;
@@ -7423,6 +7753,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVE.W SR,<ea>                                  |-|-12346|P|*****|-----|D M+-WXZ  |0100_000_011_mmm_rrr
   public static void irpMoveFromSR () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     //MC68010以上では特権命令
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
@@ -7445,6 +7778,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //CHK.L <ea>,Dq                                   |-|--2346|-|-UUUU|-*UUU|D M+-WXZPI|0100_qqq_100_mmm_rrr
   public static void irpChkLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount += 2;
     int ea = XEiJ.regOC & 63;
     int x = ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離
@@ -7455,6 +7791,9 @@ public class MC68060 {
     if (y < 0 || x < y) {
       XEiJ.mpuCycleCount += 20 - 19;
       m60Address = XEiJ.regPC0;  //アドレスは命令の先頭
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_CHK_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
@@ -7466,6 +7805,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //CHK.W <ea>,Dq                                   |-|012346|-|-UUUU|-*UUU|D M+-WXZPI|0100_qqq_110_mmm_rrr
   public static void irpChkWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount += 2;
     int ea = XEiJ.regOC & 63;
     int x = ea < XEiJ.EA_AR ? (short) XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS);  //pcws。イミディエイトを分離
@@ -7476,6 +7818,9 @@ public class MC68060 {
     if (y < 0 || x < y) {
       XEiJ.mpuCycleCount += 20 - 19;
       m60Address = XEiJ.regPC0;  //アドレスは命令の先頭
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_CHK_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
@@ -7490,11 +7835,17 @@ public class MC68060 {
   public static void irpLea () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //EXTB.L Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int z;
       XEiJ.regRn[ea] = z = (byte) XEiJ.regRn[ea];
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X);  //ccr_tst
     } else {  //LEA.L <ea>,Aq
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regRn[(XEiJ.regOC >> 9) - (32 - 8)] = efaLeaPea (ea);
     }
@@ -7506,6 +7857,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //CLR.B <ea>                                      |-|012346|-|-UUUU|-0100|D M+-WXZ  |0100_001_000_mmm_rrr (68000 and 68008 read before clear)
   public static void irpClrByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //CLR.B Dr
       XEiJ.mpuCycleCount++;
@@ -7523,6 +7877,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //CLR.W <ea>                                      |-|012346|-|-UUUU|-0100|D M+-WXZ  |0100_001_001_mmm_rrr (68000 and 68008 read before clear)
   public static void irpClrWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //CLR.W Dr
       XEiJ.mpuCycleCount++;
@@ -7540,6 +7897,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //CLR.L <ea>                                      |-|012346|-|-UUUU|-0100|D M+-WXZ  |0100_001_010_mmm_rrr (68000 and 68008 read before clear)
   public static void irpClrLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //CLR.L Dr
       XEiJ.mpuCycleCount++;
@@ -7557,6 +7917,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVE.W CCR,<ea>                                 |-|-12346|-|*****|-----|D M+-WXZ  |0100_001_011_mmm_rrr
   public static void irpMoveFromCCR () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //MOVE.W CCR,Dr
       XEiJ.mpuCycleCount++;
@@ -7573,6 +7936,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //NEG.B <ea>                                      |-|012346|-|UUUUU|*****|D M+-WXZ  |0100_010_000_mmm_rrr
   public static void irpNegByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int y;
     int z;
@@ -7595,6 +7961,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //NEG.W <ea>                                      |-|012346|-|UUUUU|*****|D M+-WXZ  |0100_010_001_mmm_rrr
   public static void irpNegWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int y;
     int z;
@@ -7617,6 +7986,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //NEG.L <ea>                                      |-|012346|-|UUUUU|*****|D M+-WXZ  |0100_010_010_mmm_rrr
   public static void irpNegLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int y;
     int z;
@@ -7639,6 +8011,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVE.W <ea>,CCR                                 |-|012346|-|UUUUU|*****|D M+-WXZPI|0100_010_011_mmm_rrr
   public static void irpMoveToCCR () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     XEiJ.regCCR = XEiJ.REG_CCR_MASK & (ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS));  //pcws。イミディエイトを分離
@@ -7650,6 +8025,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //NOT.B <ea>                                      |-|012346|-|-UUUU|-**00|D M+-WXZ  |0100_011_000_mmm_rrr
   public static void irpNotByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int z;
     if (ea < XEiJ.EA_AR) {  //NOT.B Dr
@@ -7669,6 +8047,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //NOT.W <ea>                                      |-|012346|-|-UUUU|-**00|D M+-WXZ  |0100_011_001_mmm_rrr
   public static void irpNotWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int z;
     if (ea < XEiJ.EA_AR) {  //NOT.W Dr
@@ -7688,6 +8069,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //NOT.L <ea>                                      |-|012346|-|-UUUU|-**00|D M+-WXZ  |0100_011_010_mmm_rrr
   public static void irpNotLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int z;
     if (ea < XEiJ.EA_AR) {  //NOT.L Dr
@@ -7707,6 +8091,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVE.W <ea>,SR                                  |-|012346|P|UUUUU|*****|D M+-WXZPI|0100_011_011_mmm_rrr
   public static void irpMoveToSR () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -7730,9 +8117,15 @@ public class MC68060 {
   public static void irpNbcd () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //NBCD.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regRn[ea] = ~0xff & XEiJ.regRn[ea] | irpSbcd (0, XEiJ.regRn[ea]);
     } else if (ea < XEiJ.EA_MM) {  //LINK.L Ar,#<data>
+      if (SSD_ON) {
+        ssdClass = SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount += 2;
       int o = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS);  //pcls
       int arr = XEiJ.regOC - (0b0100_100_000_001_000 - 8);
@@ -7744,6 +8137,9 @@ public class MC68060 {
       XEiJ.regRn[arr] = sp;
       XEiJ.regRn[15] = sp + o;
     } else {  //NBCD.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltByte (ea);
       mmuWriteByteData (a, irpSbcd (0, mmuModifyByteSignData (a, XEiJ.regSRS)), XEiJ.regSRS);
@@ -7760,6 +8156,9 @@ public class MC68060 {
   public static void irpPea () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //SWAP.W Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount++;
       int x;
       int z;
@@ -7767,6 +8166,9 @@ public class MC68060 {
       //上位ワードと下位ワードを入れ替えた後のDrをロングでテストする
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X);  //ccr_tst
     } else {  //PEA.L <ea>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount++;
       //評価順序に注意。実効アドレスを求めてからspをデクリメントすること
       int a = efaLeaPea (ea);  //BKPT #<data>はここでillegal instructionになる
@@ -7785,11 +8187,17 @@ public class MC68060 {
   public static void irpMovemToMemWord () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //EXT.W Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int z;
       XEiJ.regRn[ea] = ~0xffff & (z = XEiJ.regRn[ea]) | (char) (z = (byte) z);
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X);  //ccr_tst
     } else {  //MOVEM.W <list>,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int l = mmuReadWordZeroExword (XEiJ.regPC, XEiJ.regSRS);  //pcwze。レジスタリスト。ゼロ拡張
       XEiJ.regPC += 2;
       if (ea >> 3 == XEiJ.MMM_MN) {  //-(Ar)
@@ -7990,11 +8398,17 @@ public class MC68060 {
   public static void irpMovemToMemLong () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //EXT.L Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int z;
       XEiJ.regRn[ea] = z = (short) XEiJ.regRn[ea];
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X);  //ccr_tst
     } else {  //MOVEM.L <list>,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int l = mmuReadWordZeroExword (XEiJ.regPC, XEiJ.regSRS);  //pcwze。レジスタリスト。ゼロ拡張
       XEiJ.regPC += 2;
       if (ea >> 3 == XEiJ.MMM_MN) {  //-(Ar)
@@ -8193,6 +8607,9 @@ public class MC68060 {
   //TST.B <ea>                                      |-|012346|-|-UUUU|-**00|D M+-WXZ  |0100_101_000_mmm_rrr
   //TST.B <ea>                                      |-|--2346|-|-UUUU|-**00|        PI|0100_101_000_mmm_rrr
   public static void irpTstByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.MPU_TSTB_TABLE[255 & (ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS) : mmuReadByteSignData (efaAnyByte (ea), XEiJ.regSRS))];  //ccr_tst_byte。pcbs。イミディエイトを分離。アドレッシングモードに注意
@@ -8205,6 +8622,9 @@ public class MC68060 {
   //TST.W <ea>                                      |-|012346|-|-UUUU|-**00|D M+-WXZ  |0100_101_001_mmm_rrr
   //TST.W <ea>                                      |-|--2346|-|-UUUU|-**00| A      PI|0100_101_001_mmm_rrr
   public static void irpTstWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS);  //pcws。イミディエイトを分離。アドレッシングモードに注意。このr[ea]はデータレジスタまたはアドレスレジスタ
@@ -8218,6 +8638,9 @@ public class MC68060 {
   //TST.L <ea>                                      |-|012346|-|-UUUU|-**00|D M+-WXZ  |0100_101_010_mmm_rrr
   //TST.L <ea>                                      |-|--2346|-|-UUUU|-**00| A      PI|0100_101_010_mmm_rrr
   public static void irpTstLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int z = ea < XEiJ.EA_MM ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離。アドレッシングモードに注意。このr[ea]はデータレジスタまたはアドレスレジスタ
@@ -8234,9 +8657,21 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int z;
     if (ea < XEiJ.EA_AR) {  //TAS.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regRn[ea] = 0x80 | (z = XEiJ.regRn[ea]);
+    } else if (ea == XEiJ.EA_IM) {  //ILLEGAL
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
+      M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
+      throw M68kException.m6eSignal;
     } else {  //TAS.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount += 17;
       int a = efaMltByte (ea);
       mmuWriteByteData (a, 0x80 | (z = mmuModifyByteSignData (a, XEiJ.regSRS)), XEiJ.regSRS);
@@ -8255,10 +8690,19 @@ public class MC68060 {
   public static void irpMuluMulsLong () throws M68kException {
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0111_110_000_000_111) != 0) {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if ((w & 0b0000_010_000_000_000) != 0) {  //64bit積
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
@@ -8312,10 +8756,19 @@ public class MC68060 {
   public static void irpDivuDivsLong () throws M68kException {
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0111_110_000_000_111) != 0) {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if ((w & 0b0000_010_000_000_000) != 0) {  //64bit被除数
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_UNIMPLEMENTED_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
@@ -8333,6 +8786,9 @@ public class MC68060 {
                        );  //Cは常にクリア
         XEiJ.mpuCycleCount += 38 - 34;
         m60Address = XEiJ.regPC0;  //アドレスは命令の先頭
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
+        }
         M68kException.m6eNumber = M68kException.M6E_DIVIDE_BY_ZERO;
         throw M68kException.m6eSignal;
       }  //if ゼロ除算
@@ -8354,6 +8810,9 @@ public class MC68060 {
                        );  //Cは常にクリア
         XEiJ.mpuCycleCount += 38 - 34;
         m60Address = XEiJ.regPC0;  //アドレスは命令の先頭
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
+        }
         M68kException.m6eNumber = M68kException.M6E_DIVIDE_BY_ZERO;
         throw M68kException.m6eSignal;
       }  //if ゼロ除算
@@ -8389,6 +8848,9 @@ public class MC68060 {
   public static void irpMovemToRegWord () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_AR) {  //SATS.L Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int z = XEiJ.regRn[ea];
       if (XEiJ.TEST_BIT_1_SHIFT ? XEiJ.regCCR << 31 - 1 < 0 : (XEiJ.regCCR & XEiJ.REG_CCR_V) != 0) {  //Vがセットされているとき
@@ -8396,6 +8858,9 @@ public class MC68060 {
       }
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X);  //ccr_tst
     } else {  //MOVEM.W <ea>,<list>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int l = mmuReadWordZeroExword (XEiJ.regPC, XEiJ.regSRS);  //pcwze。レジスタリスト。ゼロ拡張
       XEiJ.regPC += 2;
       int arr, a;
@@ -8514,6 +8979,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVEM.L <ea>,<list>                             |-|012346|-|-----|-----|  M+ WXZP |0100_110_011_mmm_rrr-llllllllllllllll
   public static void irpMovemToRegLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int ea = XEiJ.regOC & 63;
     {
       int l = mmuReadWordZeroExword (XEiJ.regPC, XEiJ.regSRS);  //pcwze。レジスタリスト。ゼロ拡張
@@ -8634,9 +9102,15 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //TRAP #<vector>                                  |-|012346|-|-----|-----|          |0100_111_001_00v_vvv
   public static void irpTrap () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     irpExceptionFormat0 (XEiJ.regOC - (0b0100_111_001_000_000 - M68kException.M6E_TRAP_0_INSTRUCTION_VECTOR) << 2, XEiJ.regPC);  //pcは次の命令
   }  //irpTrap
   public static void irpTrap15 () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     if ((XEiJ.regRn[0] & 255) == 0x8e) {  //IOCS _BOOTINF
       MainMemory.mmrCheckHuman ();
     }
@@ -8653,6 +9127,9 @@ public class MC68060 {
   //  PEA.L (Ar);MOVEA.L A7,Ar;ADDA.W #<data>,A7と同じ
   //  LINK.W A7,#<data>はA7をデクリメントする前の値がプッシュされ、A7に#<data>が加算される
   public static void irpLinkWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_UNTIL;
+    }
     XEiJ.mpuCycleCount++;
     int o = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
     int arr = XEiJ.regOC - (0b0100_111_001_010_000 - 8);
@@ -8680,6 +9157,9 @@ public class MC68060 {
   //  M68000PRMにUNLK Anの動作はAn→SP;(SP)→An;SP+4→SPだと書かれているがこれはn=7の場合に当てはまらない
   //  余談だが68040の初期のマスクセットはUNLK A7を実行すると固まるらしい
   public static void irpUnlk () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount += 2;
     int arr = XEiJ.regOC - (0b0100_111_001_011_000 - 8);
     //評価順序に注意
@@ -8698,6 +9178,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVE.L Ar,USP                                   |-|012346|P|-----|-----|          |0100_111_001_100_rrr
   public static void irpMoveToUsp () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -8713,6 +9196,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVE.L USP,Ar                                   |-|012346|P|-----|-----|          |0100_111_001_101_rrr
   public static void irpMoveFromUsp () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -8728,6 +9214,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //RESET                                           |-|012346|P|-----|-----|          |0100_111_001_110_000
   public static void irpReset () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -8743,6 +9232,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //NOP                                             |-|012346|-|-----|-----|          |0100_111_001_110_001
   public static void irpNop () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount += 9;
     //何もしない
   }  //irpNop
@@ -8762,6 +9254,9 @@ public class MC68060 {
   //      3c. リセット
   //  コアと一緒にデバイスを止めるわけにいかないので、ここでは条件が成立するまで同じ命令を繰り返すループ命令として実装する
   public static void irpStop () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -8784,6 +9279,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //RTE                                             |-|012346|P|UUUUU|*****|          |0100_111_001_110_011
   public static void irpRte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -8805,6 +9303,9 @@ public class MC68060 {
       m60Incremented += 16L << (7 << 3);
       XEiJ.regRn[15] = sp + 16;
     } else {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_FORMAT_ERROR;
       throw M68kException.m6eSignal;
     }
@@ -8819,6 +9320,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //RTD #<data>                                     |-|-12346|-|-----|-----|          |0100_111_001_110_100-{data}
   public static void irpRtd () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount += 7;
     int sp = XEiJ.regRn[15];
     int o = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
@@ -8834,6 +9338,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //RTS                                             |-|012346|-|-----|-----|          |0100_111_001_110_101
   public static void irpRts () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount += 7;
     int sp = XEiJ.regRn[15];
     int pc = mmuReadLongData (m60Address = sp, XEiJ.regSRS);  //popls
@@ -8848,10 +9355,16 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //TRAPV                                           |-|012346|-|---*-|-----|          |0100_111_001_110_110
   public static void irpTrapv () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.TEST_BIT_1_SHIFT ? XEiJ.regCCR << 31 - 1 >= 0 : (XEiJ.regCCR & XEiJ.REG_CCR_V) == 0) {  //通過
       XEiJ.mpuCycleCount++;
     } else {
       m60Address = XEiJ.regPC0;  //アドレスは命令の先頭
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_TRAPV_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
@@ -8863,6 +9376,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //RTR                                             |-|012346|-|UUUUU|*****|          |0100_111_001_110_111
   public static void irpRtr () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount += 8;
     int sp = XEiJ.regRn[15];
     int w = mmuReadWordZeroData (m60Address = sp, XEiJ.regSRS);  //popwz
@@ -8879,6 +9395,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVEC.L Rc,Rn                                   |-|-12346|P|-----|-----|          |0100_111_001_111_010-rnnncccccccccccc
   public static void irpMovecFromControl () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -8943,6 +9462,9 @@ public class MC68060 {
       XEiJ.regRn[w >> 12] = XEiJ.mpuPCR;
       break;
     default:
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
@@ -8954,6 +9476,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MOVEC.L Rn,Rc                                   |-|-12346|P|-----|-----|          |0100_111_001_111_011-rnnncccccccccccc
   public static void irpMovecToControl () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -9015,6 +9540,14 @@ public class MC68060 {
         if (XEiJ.mpuCacheOn != cacheOn) {
           XEiJ.mpuCacheOn = cacheOn;
           XEiJ.mpuSetWait ();
+        }
+      }
+      if (BRP_ON) {
+        brpEnabled = (d & (1 << 23)) != 0;
+        if ((d & (1 << 22)) != 0) {  //CABC
+          brpClearAll ();
+        } else if ((d & (1 << 21)) != 0) {  //CUBC
+          brpClearUser ();
         }
       }
       break;
@@ -9085,8 +9618,19 @@ public class MC68060 {
       //  bit0      ESS              Enable Superscalar Dispatch。スーパースカラ有効
       XEiJ.mpuCycleCount += 11;
       XEiJ.mpuPCR = 0x04300000 | XEiJ.MPU_060_REV << 8 | d & 0x00000083;
+      if (SSD_ON) {
+        boolean enabled = (d & 1) != 0;
+        if (ssdEnabled != enabled) {
+          ssdEnabled = enabled;
+          ssdClass = SSD_ONLY;
+          ssdClocks = 0;
+        }
+      }
       break;
     default:
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
       throw M68kException.m6eSignal;
     }
@@ -9099,12 +9643,26 @@ public class MC68060 {
   //JSR <ea>                                        |-|012346|-|-----|-----|  M  WXZP |0100_111_010_mmm_rrr
   //JBSR.L <label>                                  |A|012346|-|-----|-----|          |0100_111_010_111_001-{address}       [JSR <label>]
   public static void irpJsr () throws M68kException {
-    XEiJ.mpuCycleCount++;
+    int ea = XEiJ.regOC & 63;
     //評価順序に注意。実効アドレスを求めてからspをデクリメントすること
-    int a = efaJmpJsr (XEiJ.regOC & 63);
+    int a = efaJmpJsr (ea);
     m60Incremented -= 4L << (7 << 3);
     int sp = m60Address = XEiJ.regRn[15] -= 4;
     mmuWriteLongData (sp, XEiJ.regPC, XEiJ.regSRS);  //pushl
+    if (BRP_ON) {
+      if (XEiJ.EA_ZW <= ea && ea < XEiJ.EA_PX) {  //(xxx).W/(xxx).L/(d16,PC)
+        int predicted = brpSearch (true);
+        XEiJ.mpuCycleCount += (predicted < 0 ? 3 :  //予測なし
+                               1);  //予測あり
+      } else {  //(Ar)/(Ar)+/-(Ar)/(d16,Ar)/(d8,Ar,Rn.wl)/(d8,PC,Rn.wl)
+        XEiJ.mpuCycleCount += 5;
+      }
+    } else {
+      XEiJ.mpuCycleCount += 1;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
     irpSetPC (a);
   }  //irpJsr
 
@@ -9115,8 +9673,23 @@ public class MC68060 {
   //JMP <ea>                                        |-|012346|-|-----|-----|  M  WXZP |0100_111_011_mmm_rrr
   //JBRA.L <label>                                  |A|012346|-|-----|-----|          |0100_111_011_111_001-{address}       [JMP <label>]
   public static void irpJmp () throws M68kException {
-    XEiJ.mpuCycleCount++;  //0clkにしない
-    irpSetPC (efaJmpJsr (XEiJ.regOC & 63));
+    int ea = XEiJ.regOC & 63;
+    int t = efaJmpJsr (ea);
+    if (BRP_ON) {
+      if (XEiJ.EA_ZW <= ea && ea < XEiJ.EA_PX) {  //(xxx).W/(xxx).L/(d16,PC)
+        int predicted = brpSearch (true);
+        XEiJ.mpuCycleCount += (predicted < 0 ? 3 :  //予測なし
+                               (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1));  //予測あり
+      } else {  //(Ar)/(Ar)+/-(Ar)/(d16,Ar)/(d8,Ar,Rn.wl)/(d8,PC,Rn.wl)
+        XEiJ.mpuCycleCount += 5;
+      }
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    irpSetPC (t);
   }  //irpJmp
 
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
@@ -9126,6 +9699,9 @@ public class MC68060 {
   //ADDQ.B #<data>,<ea>                             |-|012346|-|UUUUU|*****|D M+-WXZ  |0101_qqq_000_mmm_rrr
   //INC.B <ea>                                      |A|012346|-|UUUUU|*****|D M+-WXZ  |0101_001_000_mmm_rrr [ADDQ.B #1,<ea>]
   public static void irpAddqByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int x;
     int y = ((XEiJ.regOC >> 9) - 1 & 7) + 1;  //qqq==0?8:qqq
@@ -9155,6 +9731,9 @@ public class MC68060 {
   //ADDQ.W #<data>,Ar
   //  ソースを符号拡張してロングで加算する
   public static void irpAddqWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int y = ((XEiJ.regOC >> 9) - 1 & 7) + 1;  //qqq==0?8:qqq
     if (ea >> 3 == XEiJ.MMM_AR) {  //ADDQ.W #<data>,Ar
@@ -9187,6 +9766,9 @@ public class MC68060 {
   //INC.L <ea>                                      |A|012346|-|UUUUU|*****|D M+-WXZ  |0101_001_010_mmm_rrr [ADDQ.L #1,<ea>]
   //INC.L Ar                                        |A|012346|-|-----|-----| A        |0101_001_010_001_rrr [ADDQ.L #1,Ar]
   public static void irpAddqLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int y = ((XEiJ.regOC >> 9) - 1 & 7) + 1;  //qqq==0?8:qqq
     if (ea >> 3 == XEiJ.MMM_AR) {  //ADDQ.L #<data>,Ar
@@ -9234,6 +9816,9 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     //DBT.W Dr,<label>よりもST.B Drを優先する
     if (ea < XEiJ.EA_AR) {  //ST.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regRn[ea] |= 0xff;
     } else if (ea < XEiJ.EA_MM) {  //DBT.W Dr,<label>
@@ -9244,9 +9829,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      //条件が成立しているので通過
-      XEiJ.mpuCycleCount += 2;
+      boolean taken = false;  //0 <= (XEiJ.MPU_CC_T << XEiJ.regCCR)
+      if (taken) {  //条件が成立していなければデクリメント
+        int rrr = XEiJ.regOC & 7;
+        int s = XEiJ.regRn[rrr];
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
+      }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPT.W/TRAPT.L/TRAPT
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -9257,6 +9864,9 @@ public class MC68060 {
       M68kException.m6eNumber = M68kException.M6E_TRAPV_INSTRUCTION;
       throw M68kException.m6eSignal;
     } else {  //ST.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), 0xff, XEiJ.regSRS);
     }
@@ -9269,6 +9879,9 @@ public class MC68060 {
   //SUBQ.B #<data>,<ea>                             |-|012346|-|UUUUU|*****|D M+-WXZ  |0101_qqq_100_mmm_rrr
   //DEC.B <ea>                                      |A|012346|-|UUUUU|*****|D M+-WXZ  |0101_001_100_mmm_rrr [SUBQ.B #1,<ea>]
   public static void irpSubqByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int x;
     int y = ((XEiJ.regOC >> 9) - 1 & 7) + 1;  //qqq==0?8:qqq
@@ -9298,6 +9911,9 @@ public class MC68060 {
   //SUBQ.W #<data>,Ar
   //  ソースを符号拡張してロングで減算する
   public static void irpSubqWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int y = ((XEiJ.regOC >> 9) - 1 & 7) + 1;  //qqq==0?8:qqq
     if (ea >> 3 == XEiJ.MMM_AR) {  //SUBQ.W #<data>,Ar
@@ -9330,6 +9946,9 @@ public class MC68060 {
   //DEC.L <ea>                                      |A|012346|-|UUUUU|*****|D M+-WXZ  |0101_001_110_mmm_rrr [SUBQ.L #1,<ea>]
   //DEC.L Ar                                        |A|012346|-|-----|-----| A        |0101_001_110_001_rrr [SUBQ.L #1,Ar]
   public static void irpSubqLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int y = ((XEiJ.regOC >> 9) - 1 & 7) + 1;  //qqq==0?8:qqq
     if (ea >> 3 == XEiJ.MMM_AR) {  //SUBQ.L #<data>,Ar
@@ -9378,6 +9997,9 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     //DBRA.W Dr,<label>よりもSF.B Drを優先する
     if (ea < XEiJ.EA_AR) {  //SF.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       XEiJ.regRn[ea] &= ~0xff;
     } else if (ea < XEiJ.EA_MM) {  //DBRA.W Dr,<label>
@@ -9388,18 +10010,32 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      //条件が成立していないのでデクリメント
-      int rrr = XEiJ.regOC & 7;
-      int s = XEiJ.regRn[rrr];
-      if ((short) s == 0) {  //Drの下位16bitが0なので通過
-        XEiJ.mpuCycleCount += 2;
-        XEiJ.regRn[rrr] = s + 65535;
-      } else {  //Drの下位16bitが0でないので分岐
-        XEiJ.mpuCycleCount++;
-        XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
+      boolean taken = true;  //0 <= (XEiJ.MPU_CC_F << XEiJ.regCCR)
+      if (taken) {  //条件が成立していなければデクリメント
+        int rrr = XEiJ.regOC & 7;
+        int s = XEiJ.regRn[rrr];
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        //他の条件とクロック数が違う
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 7) :  //予測なし
+                               predicted == 0 ? 1 :  //予測成功
+                               7);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 3;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
         irpSetPC (t);
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPF.W/TRAPF.L/TRAPF
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -9408,6 +10044,9 @@ public class MC68060 {
       //条件が成立していないのでTRAPしない
       XEiJ.mpuCycleCount++;
     } else {  //SF.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), 0x00, XEiJ.regSRS);
     }
@@ -9443,21 +10082,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_HI << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_HI << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SHI.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_HI << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -9466,6 +10115,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPHI.W/TRAPHI.L/TRAPHI
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -9481,6 +10133,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SHI.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_HI << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -9516,21 +10171,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_LS << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_LS << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SLS.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_LS << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -9539,6 +10204,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPLS.W/TRAPLS.L/TRAPLS
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -9554,6 +10222,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SLS.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_LS << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -9605,21 +10276,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_HS << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_HS << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SHS.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_HS << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -9628,6 +10309,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPHS.W/TRAPHS.L/TRAPHS
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -9643,6 +10327,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SHS.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_HS << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -9694,21 +10381,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_LO << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_LO << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SLO.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_LO << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -9717,6 +10414,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPLO.W/TRAPLO.L/TRAPLO
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -9732,6 +10432,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SLO.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_LO << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -9783,21 +10486,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_NE << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_NE << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SNE.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_NE << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -9806,6 +10519,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPNE.W/TRAPNE.L/TRAPNE
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -9821,6 +10537,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SNE.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_NE << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -9872,21 +10591,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_EQ << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_EQ << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SEQ.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_EQ << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -9895,6 +10624,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPEQ.W/TRAPEQ.L/TRAPEQ
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -9910,6 +10642,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SEQ.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_EQ << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -9945,21 +10680,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_VC << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_VC << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SVC.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_VC << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -9968,6 +10713,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPVC.W/TRAPVC.L/TRAPVC
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -9983,6 +10731,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SVC.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_VC << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -10018,21 +10769,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_VS << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_VS << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SVS.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_VS << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -10041,6 +10802,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPVS.W/TRAPVS.L/TRAPVS
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -10056,6 +10820,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SVS.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_VS << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -10091,21 +10858,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_PL << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_PL << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SPL.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_PL << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -10114,6 +10891,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPPL.W/TRAPPL.L/TRAPPL
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -10129,6 +10909,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SPL.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_PL << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -10164,21 +10947,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_MI << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_MI << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SMI.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_MI << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -10187,6 +10980,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPMI.W/TRAPMI.L/TRAPMI
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -10202,6 +10998,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SMI.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_MI << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -10237,21 +11036,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_GE << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_GE << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SGE.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_GE << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -10260,6 +11069,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPGE.W/TRAPGE.L/TRAPGE
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -10275,6 +11087,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SGE.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_GE << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -10310,21 +11125,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_LT << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_LT << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SLT.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_LT << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -10333,6 +11158,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPLT.W/TRAPLT.L/TRAPLT
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -10348,6 +11176,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SLT.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_LT << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -10383,21 +11214,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_GT << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_GT << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SGT.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_GT << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -10406,6 +11247,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPGT.W/TRAPGT.L/TRAPGT
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -10421,6 +11265,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SGT.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_GT << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -10456,21 +11303,31 @@ public class MC68060 {
         //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
         irpBccAddressError (t);
       }
-      if (XEiJ.MPU_CC_LE << XEiJ.regCCR < 0) {  //条件が成立しているので通過
-        XEiJ.mpuCycleCount += 2;
-      } else {  //条件が成立していないのでデクリメント
+      boolean taken = 0 <= (XEiJ.MPU_CC_LE << XEiJ.regCCR);
+      if (taken) {  //条件が成立していなければデクリメント
         int rrr = XEiJ.regOC & 7;
         int s = XEiJ.regRn[rrr];
-        if ((short) s == 0) {  //Drの下位16bitが0なので通過
-          XEiJ.mpuCycleCount += 2;
-          XEiJ.regRn[rrr] = s + 65535;
-        } else {  //Drの下位16bitが0でないので分岐
-          XEiJ.mpuCycleCount++;
-          XEiJ.regRn[rrr] = s - 1;  //下位16bitが0でないので上位16bitは変化しない
-          irpSetPC (t);
-        }
+        taken = (char) s != 0;  //Drの下位16bitが0でなければ分岐
+        XEiJ.regRn[rrr] = taken ? s - 1 : s + 65535;  //上位16bitは変化しない
+      }
+      if (BRP_ON) {
+        int predicted = brpSearch (taken);
+        XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 3 : 8) :  //予測なし
+                               predicted == 0 ? 2 :  //予測成功
+                               8);  //予測失敗
+      } else {
+        XEiJ.mpuCycleCount += 2;
+      }
+      if (SSD_ON) {
+        ssdClass = SSD_BRANCH;
+      }
+      if (taken) {  //分岐する
+        irpSetPC (t);
       }
     } else if (ea < XEiJ.EA_AR) {  //SLE.B Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       if (XEiJ.MPU_CC_LE << XEiJ.regCCR < 0) {  //セット
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] |= 0xff;
@@ -10479,6 +11336,9 @@ public class MC68060 {
         XEiJ.regRn[ea] &= ~0xff;
       }
     } else if ((XEiJ.EAM_PW | XEiJ.EAM_PX | XEiJ.EAM_IM) << ea < 0L) {  //TRAPLE.W/TRAPLE.L/TRAPLE
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea == 072) {  //.W
         mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);
       } else if (ea == 073) {  //.L
@@ -10494,6 +11354,9 @@ public class MC68060 {
         XEiJ.mpuCycleCount++;
       }
     } else {  //SLE.B <mem>
+      if (SSD_ON) {
+        ssdClass = SSD_ALLOWS;
+      }
       XEiJ.mpuCycleCount++;
       mmuWriteByteData (efaMltByte (ea), XEiJ.MPU_CC_LE << XEiJ.regCCR >> 31, XEiJ.regSRS);
     }
@@ -10508,14 +11371,24 @@ public class MC68060 {
   //BRA.S <label>                                   |-|012346|-|-----|-----|          |0110_000_000_sss_sss (s is not equal to 0)
   //JBRA.S <label>                                  |A|012346|-|-----|-----|          |0110_000_000_sss_sss (s is not equal to 0)   [BRA.S <label>]
   public static void irpBrasw () throws M68kException {
-    XEiJ.mpuCycleCount++;  //0clkにしない
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //オフセット
     if (s == 0) {  //BRA.W
       XEiJ.regPC = t + 2;
       s = mmuReadWordSignExword (t, XEiJ.regSRS);  //pcws
     }
-    irpSetPC (t + s);  //pc0+2+オフセット
+    t += s;  //pc0+2+オフセット
+    if (BRP_ON) {
+      int predicted = brpSearch (true);
+      XEiJ.mpuCycleCount += (predicted < 0 ? 3 :  //予測なし
+                             (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1));  //予測あり
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    irpSetPC (t);
   }  //irpBrasw
 
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
@@ -10531,8 +11404,18 @@ public class MC68060 {
   //BRA.S <label>                                   |-|012346|-|-----|-----|          |0110_000_010_sss_sss
   //JBRA.S <label>                                  |A|012346|-|-----|-----|          |0110_000_010_sss_sss [BRA.S <label>]
   public static void irpBras () throws M68kException {
-    XEiJ.mpuCycleCount++;  //0clkにしない
-    irpSetPC (XEiJ.regPC + (byte) XEiJ.regOC);  //pc0+2+オフセット
+    int t = XEiJ.regPC + (byte) XEiJ.regOC;  //pc0+2+オフセット
+    if (BRP_ON) {
+      int predicted = brpSearch (true);
+      XEiJ.mpuCycleCount += (predicted < 0 ? 3 :  //予測なし
+                             (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1));  //予測あり
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    irpSetPC (t);
   }  //irpBras
 
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
@@ -10543,14 +11426,24 @@ public class MC68060 {
   //JBRA.S <label>                                  |A|--2346|-|-----|-----|          |0110_000_011_sss_sss (s is not equal to 63)  [BRA.S <label>]
   //BRA.L <label>                                   |-|--2346|-|-----|-----|          |0110_000_011_111_111-{offset}
   public static void irpBrasl () throws M68kException {
-    XEiJ.mpuCycleCount++;  //0clkにしない
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //オフセット
     if (s == -1) {  //BRA.L
       XEiJ.regPC = t + 4;
       s = mmuReadLongExword (t, XEiJ.regSRS);  //pcls
     }
-    irpSetPC (t + s);  //pc0+2+オフセット
+    t += s;  //pc0+2+オフセット
+    if (BRP_ON) {
+      int predicted = brpSearch (true);
+      XEiJ.mpuCycleCount += (predicted < 0 ? 3 :  //予測なし
+                             (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1));  //予測あり
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    irpSetPC (t);
   }  //irpBrasl
 
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
@@ -10562,7 +11455,6 @@ public class MC68060 {
   //BSR.S <label>                                   |-|012346|-|-----|-----|          |0110_000_100_sss_sss (s is not equal to 0)
   //JBSR.S <label>                                  |A|012346|-|-----|-----|          |0110_000_100_sss_sss (s is not equal to 0)   [BSR.S <label>]
   public static void irpBsrsw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //オフセット
     if (s == 0) {  //BSR.W
@@ -10572,6 +11464,16 @@ public class MC68060 {
     m60Incremented -= 4L << (7 << 3);
     int sp = m60Address = XEiJ.regRn[15] -= 4;
     mmuWriteLongData (sp, XEiJ.regPC, XEiJ.regSRS);  //pushl
+    if (BRP_ON) {
+      int predicted = brpSearch (true);
+      XEiJ.mpuCycleCount += (predicted < 0 ? 3 :  //予測なし
+                             1);  //予測あり
+    } else {
+      XEiJ.mpuCycleCount += 1;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
     irpSetPC (t + s);  //pc0+2+オフセット
   }  //irpBsrsw
 
@@ -10588,10 +11490,19 @@ public class MC68060 {
   //BSR.S <label>                                   |-|012346|-|-----|-----|          |0110_000_110_sss_sss
   //JBSR.S <label>                                  |A|012346|-|-----|-----|          |0110_000_110_sss_sss [BSR.S <label>]
   public static void irpBsrs () throws M68kException {
-    XEiJ.mpuCycleCount++;
     m60Incremented -= 4L << (7 << 3);
     int sp = m60Address = XEiJ.regRn[15] -= 4;
     mmuWriteLongData (sp, XEiJ.regPC, XEiJ.regSRS);  //pushl
+    if (BRP_ON) {
+      int predicted = brpSearch (true);
+      XEiJ.mpuCycleCount += (predicted < 0 ? 3 :  //予測なし
+                             1);  //予測あり
+    } else {
+      XEiJ.mpuCycleCount += 1;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
     irpSetPC (XEiJ.regPC + (byte) XEiJ.regOC);  //pc0+2+オフセット
   }  //irpBsrs
 
@@ -10603,7 +11514,6 @@ public class MC68060 {
   //JBSR.S <label>                                  |A|--2346|-|-----|-----|          |0110_000_111_sss_sss (s is not equal to 63)  [BSR.S <label>]
   //BSR.L <label>                                   |-|--2346|-|-----|-----|          |0110_000_111_111_111-{offset}
   public static void irpBsrsl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //オフセット
     if (s == -1) {  //BSR.L
@@ -10613,11 +11523,24 @@ public class MC68060 {
     m60Incremented -= 4L << (7 << 3);
     int sp = m60Address = XEiJ.regRn[15] -= 4;
     mmuWriteLongData (sp, XEiJ.regPC, XEiJ.regSRS);  //pushl
+    if (BRP_ON) {
+      int predicted = brpSearch (true);
+      XEiJ.mpuCycleCount += (predicted < 0 ? 3 :  //予測なし
+                             1);  //予測あり
+    } else {
+      XEiJ.mpuCycleCount += 1;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
     irpSetPC (t + s);  //pc0+2+オフセット
   }  //irpBsrsl
 
   //irpBccAddressError (int t)
   public static void irpBccAddressError (int t) throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     M68kException.m6eNumber = M68kException.M6E_ADDRESS_ERROR;
     m60Address = t & -2;  //偶数にする
     M68kException.m6eDirection = XEiJ.MPU_WR_READ;
@@ -10640,7 +11563,6 @@ public class MC68060 {
   //JBLS.L <label>                                  |A|012346|-|--*-*|-----|          |0110_001_000_000_110-0100111011111001-{address}      [BHI.S (*)+8;JMP <label>]
   //JBNHI.L <label>                                 |A|012346|-|--*-*|-----|          |0110_001_000_000_110-0100111011111001-{address}      [BHI.S (*)+8;JMP <label>]
   public static void irpBhisw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -10652,7 +11574,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_HI << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_HI << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBhisw
@@ -10674,7 +11608,6 @@ public class MC68060 {
   //JBHI.S <label>                                  |A|012346|-|--*-*|-----|          |0110_001_010_sss_sss [BHI.S <label>]
   //JBNLS.S <label>                                 |A|012346|-|--*-*|-----|          |0110_001_010_sss_sss [BHI.S <label>]
   public static void irpBhis () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -10682,7 +11615,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_HI << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_HI << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 7;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBhis
@@ -10698,7 +11643,6 @@ public class MC68060 {
   //BHI.L <label>                                   |-|--2346|-|--*-*|-----|          |0110_001_011_111_111-{offset}
   //BNLS.L <label>                                  |A|--2346|-|--*-*|-----|          |0110_001_011_111_111-{offset}        [BHI.L <label>]
   public static void irpBhisl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -10710,7 +11654,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_HI << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_HI << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBhisl
@@ -10730,7 +11686,6 @@ public class MC68060 {
   //JBHI.L <label>                                  |A|012346|-|--*-*|-----|          |0110_001_100_000_110-0100111011111001-{address}      [BLS.S (*)+8;JMP <label>]
   //JBNLS.L <label>                                 |A|012346|-|--*-*|-----|          |0110_001_100_000_110-0100111011111001-{address}      [BLS.S (*)+8;JMP <label>]
   public static void irpBlssw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -10742,7 +11697,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LS << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LS << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 1;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBlssw
@@ -10764,7 +11731,6 @@ public class MC68060 {
   //JBLS.S <label>                                  |A|012346|-|--*-*|-----|          |0110_001_110_sss_sss [BLS.S <label>]
   //JBNHI.S <label>                                 |A|012346|-|--*-*|-----|          |0110_001_110_sss_sss [BLS.S <label>]
   public static void irpBlss () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -10772,7 +11738,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LS << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LS << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBlss
@@ -10788,7 +11766,6 @@ public class MC68060 {
   //BLS.L <label>                                   |-|--2346|-|--*-*|-----|          |0110_001_111_111_111-{offset}
   //BNHI.L <label>                                  |A|--2346|-|--*-*|-----|          |0110_001_111_111_111-{offset}        [BLS.L <label>]
   public static void irpBlssl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -10800,7 +11777,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LS << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LS << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBlssl
@@ -10830,7 +11819,6 @@ public class MC68060 {
   //JBNCC.L <label>                                 |A|012346|-|----*|-----|          |0110_010_000_000_110-0100111011111001-{address}      [BCC.S (*)+8;JMP <label>]
   //JBNHS.L <label>                                 |A|012346|-|----*|-----|          |0110_010_000_000_110-0100111011111001-{address}      [BCC.S (*)+8;JMP <label>]
   public static void irpBhssw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -10842,7 +11830,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_HS << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_HS << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBhssw
@@ -10872,7 +11872,6 @@ public class MC68060 {
   //JBNCS.S <label>                                 |A|012346|-|----*|-----|          |0110_010_010_sss_sss [BCC.S <label>]
   //JBNLO.S <label>                                 |A|012346|-|----*|-----|          |0110_010_010_sss_sss [BCC.S <label>]
   public static void irpBhss () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -10880,7 +11879,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_HS << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_HS << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBhss
@@ -10902,7 +11913,6 @@ public class MC68060 {
   //BNCS.L <label>                                  |A|--2346|-|----*|-----|          |0110_010_011_111_111-{offset}        [BCC.L <label>]
   //BNLO.L <label>                                  |A|--2346|-|----*|-----|          |0110_010_011_111_111-{offset}        [BCC.L <label>]
   public static void irpBhssl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -10914,7 +11924,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_HS << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_HS << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBhssl
@@ -10944,7 +11966,6 @@ public class MC68060 {
   //JBNCS.L <label>                                 |A|012346|-|----*|-----|          |0110_010_100_000_110-0100111011111001-{address}      [BCS.S (*)+8;JMP <label>]
   //JBNLO.L <label>                                 |A|012346|-|----*|-----|          |0110_010_100_000_110-0100111011111001-{address}      [BCS.S (*)+8;JMP <label>]
   public static void irpBlosw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -10956,7 +11977,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LO << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LO << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBlosw
@@ -10986,7 +12019,6 @@ public class MC68060 {
   //JBNCC.S <label>                                 |A|012346|-|----*|-----|          |0110_010_110_sss_sss [BCS.S <label>]
   //JBNHS.S <label>                                 |A|012346|-|----*|-----|          |0110_010_110_sss_sss [BCS.S <label>]
   public static void irpBlos () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -10994,7 +12026,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LO << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LO << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBlos
@@ -11016,7 +12060,6 @@ public class MC68060 {
   //BNCC.L <label>                                  |A|--2346|-|----*|-----|          |0110_010_111_111_111-{offset}        [BCS.L <label>]
   //BNHS.L <label>                                  |A|--2346|-|----*|-----|          |0110_010_111_111_111-{offset}        [BCS.L <label>]
   public static void irpBlosl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11028,7 +12071,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LO << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LO << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBlosl
@@ -11061,7 +12116,6 @@ public class MC68060 {
   //JBNZE.L <label>                                 |A|012346|-|--*--|-----|          |0110_011_000_000_110-0100111011111001-{address}      [BNE.S (*)+8;JMP <label>]
   //JBZE.L <label>                                  |A|012346|-|--*--|-----|          |0110_011_000_000_110-0100111011111001-{address}      [BNE.S (*)+8;JMP <label>]
   public static void irpBnesw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -11073,7 +12127,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_NE << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_NE << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBnesw
@@ -11103,7 +12169,6 @@ public class MC68060 {
   //JBNZ.S <label>                                  |A|012346|-|--*--|-----|          |0110_011_010_sss_sss [BNE.S <label>]
   //JBNZE.S <label>                                 |A|012346|-|--*--|-----|          |0110_011_010_sss_sss [BNE.S <label>]
   public static void irpBnes () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -11111,7 +12176,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_NE << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_NE << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBnes
@@ -11133,7 +12210,6 @@ public class MC68060 {
   //BNZ.L <label>                                   |A|--2346|-|--*--|-----|          |0110_011_011_111_111-{offset}        [BNE.L <label>]
   //BNZE.L <label>                                  |A|--2346|-|--*--|-----|          |0110_011_011_111_111-{offset}        [BNE.L <label>]
   public static void irpBnesl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11145,7 +12221,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_NE << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_NE << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBnesl
@@ -11172,7 +12260,6 @@ public class MC68060 {
   //JBZE.S <label>                                  |A|012346|-|--*--|-----|          |0110_011_100_sss_sss (s is not equal to 0)   [BEQ.S <label>]
   //JBNE.L <label>                                  |A|012346|-|--*--|-----|          |0110_011_100_000_110-0100111011111001-{address}      [BEQ.S (*)+8;JMP <label>]
   public static void irpBeqsw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -11184,7 +12271,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_EQ << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_EQ << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBeqsw
@@ -11214,7 +12313,6 @@ public class MC68060 {
   //JBNNZ.S <label>                                 |A|012346|-|--*--|-----|          |0110_011_110_sss_sss [BEQ.S <label>]
   //JBZE.S <label>                                  |A|012346|-|--*--|-----|          |0110_011_110_sss_sss [BEQ.S <label>]
   public static void irpBeqs () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -11222,7 +12320,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_EQ << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_EQ << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBeqs
@@ -11244,7 +12354,6 @@ public class MC68060 {
   //BNNZ.L <label>                                  |A|--2346|-|--*--|-----|          |0110_011_111_111_111-{offset}        [BEQ.L <label>]
   //BZE.L <label>                                   |A|--2346|-|--*--|-----|          |0110_011_111_111_111-{offset}        [BEQ.L <label>]
   public static void irpBeqsl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11256,7 +12365,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_EQ << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_EQ << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBeqsl
@@ -11276,7 +12397,6 @@ public class MC68060 {
   //JBNVC.L <label>                                 |A|012346|-|---*-|-----|          |0110_100_000_000_110-0100111011111001-{address}      [BVC.S (*)+8;JMP <label>]
   //JBVS.L <label>                                  |A|012346|-|---*-|-----|          |0110_100_000_000_110-0100111011111001-{address}      [BVC.S (*)+8;JMP <label>]
   public static void irpBvcsw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -11288,7 +12408,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_VC << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_VC << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBvcsw
@@ -11310,7 +12442,6 @@ public class MC68060 {
   //JBNVS.S <label>                                 |A|012346|-|---*-|-----|          |0110_100_010_sss_sss [BVC.S <label>]
   //JBVC.S <label>                                  |A|012346|-|---*-|-----|          |0110_100_010_sss_sss [BVC.S <label>]
   public static void irpBvcs () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -11318,7 +12449,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_VC << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_VC << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBvcs
@@ -11334,7 +12477,6 @@ public class MC68060 {
   //BVC.L <label>                                   |-|--2346|-|---*-|-----|          |0110_100_011_111_111-{offset}
   //BNVS.L <label>                                  |A|--2346|-|---*-|-----|          |0110_100_011_111_111-{offset}        [BVC.L <label>]
   public static void irpBvcsl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11346,7 +12488,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_VC << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_VC << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBvcsl
@@ -11366,7 +12520,6 @@ public class MC68060 {
   //JBNVS.L <label>                                 |A|012346|-|---*-|-----|          |0110_100_100_000_110-0100111011111001-{address}      [BVS.S (*)+8;JMP <label>]
   //JBVC.L <label>                                  |A|012346|-|---*-|-----|          |0110_100_100_000_110-0100111011111001-{address}      [BVS.S (*)+8;JMP <label>]
   public static void irpBvssw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -11378,7 +12531,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_VS << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_VS << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBvssw
@@ -11400,7 +12565,6 @@ public class MC68060 {
   //JBNVC.S <label>                                 |A|012346|-|---*-|-----|          |0110_100_110_sss_sss [BVS.S <label>]
   //JBVS.S <label>                                  |A|012346|-|---*-|-----|          |0110_100_110_sss_sss [BVS.S <label>]
   public static void irpBvss () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -11408,7 +12572,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_VS << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_VS << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBvss
@@ -11424,7 +12600,6 @@ public class MC68060 {
   //BVS.L <label>                                   |-|--2346|-|---*-|-----|          |0110_100_111_111_111-{offset}
   //BNVC.L <label>                                  |A|--2346|-|---*-|-----|          |0110_100_111_111_111-{offset}        [BVS.L <label>]
   public static void irpBvssl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11436,7 +12611,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_VS << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_VS << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBvssl
@@ -11456,7 +12643,6 @@ public class MC68060 {
   //JBMI.L <label>                                  |A|012346|-|-*---|-----|          |0110_101_000_000_110-0100111011111001-{address}      [BPL.S (*)+8;JMP <label>]
   //JBNPL.L <label>                                 |A|012346|-|-*---|-----|          |0110_101_000_000_110-0100111011111001-{address}      [BPL.S (*)+8;JMP <label>]
   public static void irpBplsw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -11468,7 +12654,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_PL << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_PL << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBplsw
@@ -11490,7 +12688,6 @@ public class MC68060 {
   //JBNMI.S <label>                                 |A|012346|-|-*---|-----|          |0110_101_010_sss_sss [BPL.S <label>]
   //JBPL.S <label>                                  |A|012346|-|-*---|-----|          |0110_101_010_sss_sss [BPL.S <label>]
   public static void irpBpls () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -11498,7 +12695,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_PL << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_PL << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBpls
@@ -11514,7 +12723,6 @@ public class MC68060 {
   //BPL.L <label>                                   |-|--2346|-|-*---|-----|          |0110_101_011_111_111-{offset}
   //BNMI.L <label>                                  |A|--2346|-|-*---|-----|          |0110_101_011_111_111-{offset}        [BPL.L <label>]
   public static void irpBplsl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11526,7 +12734,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_PL << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_PL << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBplsl
@@ -11546,7 +12766,6 @@ public class MC68060 {
   //JBNMI.L <label>                                 |A|012346|-|-*---|-----|          |0110_101_100_000_110-0100111011111001-{address}      [BMI.S (*)+8;JMP <label>]
   //JBPL.L <label>                                  |A|012346|-|-*---|-----|          |0110_101_100_000_110-0100111011111001-{address}      [BMI.S (*)+8;JMP <label>]
   public static void irpBmisw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -11558,7 +12777,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_MI << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_MI << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBmisw
@@ -11580,7 +12811,6 @@ public class MC68060 {
   //JBMI.S <label>                                  |A|012346|-|-*---|-----|          |0110_101_110_sss_sss [BMI.S <label>]
   //JBNPL.S <label>                                 |A|012346|-|-*---|-----|          |0110_101_110_sss_sss [BMI.S <label>]
   public static void irpBmis () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -11588,7 +12818,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_MI << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_MI << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBmis
@@ -11604,7 +12846,6 @@ public class MC68060 {
   //BMI.L <label>                                   |-|--2346|-|-*---|-----|          |0110_101_111_111_111-{offset}
   //BNPL.L <label>                                  |A|--2346|-|-*---|-----|          |0110_101_111_111_111-{offset}        [BMI.L <label>]
   public static void irpBmisl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11616,7 +12857,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_MI << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_MI << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBmisl
@@ -11636,7 +12889,6 @@ public class MC68060 {
   //JBLT.L <label>                                  |A|012346|-|-*-*-|-----|          |0110_110_000_000_110-0100111011111001-{address}      [BGE.S (*)+8;JMP <label>]
   //JBNGE.L <label>                                 |A|012346|-|-*-*-|-----|          |0110_110_000_000_110-0100111011111001-{address}      [BGE.S (*)+8;JMP <label>]
   public static void irpBgesw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -11648,7 +12900,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_GE << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_GE << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBgesw
@@ -11670,7 +12934,6 @@ public class MC68060 {
   //JBGE.S <label>                                  |A|012346|-|-*-*-|-----|          |0110_110_010_sss_sss [BGE.S <label>]
   //JBNLT.S <label>                                 |A|012346|-|-*-*-|-----|          |0110_110_010_sss_sss [BGE.S <label>]
   public static void irpBges () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -11678,7 +12941,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_GE << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_GE << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBges
@@ -11694,7 +12969,6 @@ public class MC68060 {
   //BGE.L <label>                                   |-|--2346|-|-*-*-|-----|          |0110_110_011_111_111-{offset}
   //BNLT.L <label>                                  |A|--2346|-|-*-*-|-----|          |0110_110_011_111_111-{offset}        [BGE.L <label>]
   public static void irpBgesl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11706,7 +12980,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_GE << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_GE << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBgesl
@@ -11726,7 +13012,6 @@ public class MC68060 {
   //JBGE.L <label>                                  |A|012346|-|-*-*-|-----|          |0110_110_100_000_110-0100111011111001-{address}      [BLT.S (*)+8;JMP <label>]
   //JBNLT.L <label>                                 |A|012346|-|-*-*-|-----|          |0110_110_100_000_110-0100111011111001-{address}      [BLT.S (*)+8;JMP <label>]
   public static void irpBltsw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -11738,7 +13023,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LT << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LT << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBltsw
@@ -11760,7 +13057,6 @@ public class MC68060 {
   //JBLT.S <label>                                  |A|012346|-|-*-*-|-----|          |0110_110_110_sss_sss [BLT.S <label>]
   //JBNGE.S <label>                                 |A|012346|-|-*-*-|-----|          |0110_110_110_sss_sss [BLT.S <label>]
   public static void irpBlts () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -11768,7 +13064,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LT << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LT << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBlts
@@ -11784,7 +13092,6 @@ public class MC68060 {
   //BLT.L <label>                                   |-|--2346|-|-*-*-|-----|          |0110_110_111_111_111-{offset}
   //BNGE.L <label>                                  |A|--2346|-|-*-*-|-----|          |0110_110_111_111_111-{offset}        [BLT.L <label>]
   public static void irpBltsl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11796,7 +13103,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LT << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LT << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBltsl
@@ -11816,7 +13135,6 @@ public class MC68060 {
   //JBLE.L <label>                                  |A|012346|-|-***-|-----|          |0110_111_000_000_110-0100111011111001-{address}      [BGT.S (*)+8;JMP <label>]
   //JBNGT.L <label>                                 |A|012346|-|-***-|-----|          |0110_111_000_000_110-0100111011111001-{address}      [BGT.S (*)+8;JMP <label>]
   public static void irpBgtsw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -11828,7 +13146,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_GT << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_GT << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBgtsw
@@ -11850,7 +13180,6 @@ public class MC68060 {
   //JBGT.S <label>                                  |A|012346|-|-***-|-----|          |0110_111_010_sss_sss [BGT.S <label>]
   //JBNLE.S <label>                                 |A|012346|-|-***-|-----|          |0110_111_010_sss_sss [BGT.S <label>]
   public static void irpBgts () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -11858,7 +13187,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_GT << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_GT << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBgts
@@ -11874,7 +13215,6 @@ public class MC68060 {
   //BGT.L <label>                                   |-|--2346|-|-***-|-----|          |0110_111_011_111_111-{offset}
   //BNLE.L <label>                                  |A|--2346|-|-***-|-----|          |0110_111_011_111_111-{offset}        [BGT.L <label>]
   public static void irpBgtsl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11886,7 +13226,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_GT << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_GT << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBgtsl
@@ -11906,7 +13258,6 @@ public class MC68060 {
   //JBGT.L <label>                                  |A|012346|-|-***-|-----|          |0110_111_100_000_110-0100111011111001-{address}      [BLE.S (*)+8;JMP <label>]
   //JBNLE.L <label>                                 |A|012346|-|-***-|-----|          |0110_111_100_000_110-0100111011111001-{address}      [BLE.S (*)+8;JMP <label>]
   public static void irpBlesw () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == 0) {  //Bcc.W
@@ -11918,7 +13269,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LE << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LE << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBlesw
@@ -11940,7 +13303,6 @@ public class MC68060 {
   //JBLE.S <label>                                  |A|012346|-|-***-|-----|          |0110_111_110_sss_sss [BLE.S <label>]
   //JBNGT.S <label>                                 |A|012346|-|-***-|-----|          |0110_111_110_sss_sss [BLE.S <label>]
   public static void irpBles () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     t += s;  //pc0+2+ディスプレースメント
@@ -11948,7 +13310,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LE << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LE << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBles
@@ -11964,7 +13338,6 @@ public class MC68060 {
   //BLE.L <label>                                   |-|--2346|-|-***-|-----|          |0110_111_111_111_111-{offset}
   //BNGT.L <label>                                  |A|--2346|-|-***-|-----|          |0110_111_111_111_111-{offset}        [BLE.L <label>]
   public static void irpBlesl () throws M68kException {
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     int s = (byte) XEiJ.regOC;  //8bitディスプレースメント
     if (s == -1) {  //Bcc.L
@@ -11976,7 +13349,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.MPU_CC_LE << XEiJ.regCCR < 0) {  //分岐する
+    final boolean taken = (XEiJ.MPU_CC_LE << XEiJ.regCCR) < 0;
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (0 <= s ? (taken ? 7 : 1) : (taken ? 3 : 7)) :  //予測なし
+                             predicted == 0 ? (taken ? (SSD_ON && ssdClass != SSD_BRANCH ? BRP_MINIMUM : 1) : 1) :  //予測成功
+                             7);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 3;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //irpBlesl
@@ -12019,6 +13404,9 @@ public class MC68060 {
   //MVS.W <ea>,Dq
   //  ワードデータをロングに符号拡張してDqの全体を更新する
   public static void irpMvsWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int z;
@@ -12035,6 +13423,9 @@ public class MC68060 {
   //MVZ.B <ea>,Dq
   //  バイトデータをロングにゼロ拡張してDqの全体を更新する
   public static void irpMvzByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int z;
@@ -12051,6 +13442,9 @@ public class MC68060 {
   //MVZ.W <ea>,Dq
   //  ワードデータをロングにゼロ拡張してDqの全体を更新する
   public static void irpMvzWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int z;
@@ -12064,6 +13458,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //OR.B <ea>,Dq                                    |-|012346|-|-UUUU|-**00|D M+-WXZPI|1000_qqq_000_mmm_rrr
   public static void irpOrToRegByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.MPU_TSTB_TABLE[255 & (XEiJ.regRn[XEiJ.regOC >> 9 & 7] |= 255 & (ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS) : mmuReadByteSignData (efaAnyByte (ea), XEiJ.regSRS)))];  //ccr_tst_byte。pcbs。イミディエイトを分離。0拡張してからOR
@@ -12075,6 +13472,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //OR.W <ea>,Dq                                    |-|012346|-|-UUUU|-**00|D M+-WXZPI|1000_qqq_001_mmm_rrr
   public static void irpOrToRegWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int z = (short) (XEiJ.regRn[XEiJ.regOC >> 9 & 7] |= ea < XEiJ.EA_AR ? (char) XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordZeroData (efaAnyWord (ea), XEiJ.regSRS));  //pcwz。イミディエイトを分離。0拡張してからOR
@@ -12087,6 +13487,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //OR.L <ea>,Dq                                    |-|012346|-|-UUUU|-**00|D M+-WXZPI|1000_qqq_010_mmm_rrr
   public static void irpOrToRegLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int z = XEiJ.regRn[XEiJ.regOC >> 9 & 7] |= ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離
     XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X);  //ccr_tst
@@ -12101,6 +13504,9 @@ public class MC68060 {
   //DIVU.W <ea>,Dq
   //  M68000PRMでDIVU.Wのオーバーフローの条件が16bit符号あり整数と書かれているのは16bit符号なし整数の間違い
   public static void irpDivuWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     //  X  変化しない
     //  N  ゼロ除算またはオーバーフローのとき不定。商が負のときセット。それ以外はクリア
     //  Z  ゼロ除算またはオーバーフローのとき不定。商が0のときセット。それ以外はクリア
@@ -12153,17 +13559,26 @@ public class MC68060 {
   public static void irpOrToMemByte () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea >= XEiJ.EA_MM) {  //OR.B Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltByte (ea);
       int z = XEiJ.regRn[XEiJ.regOC >> 9 & 7] | mmuReadByteSignData (a, XEiJ.regSRS);
       mmuWriteByteData (a, z, XEiJ.regSRS);
       XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.MPU_TSTB_TABLE[255 & z];  //ccr_tst_byte
     } else if (ea < XEiJ.EA_AR) {  //SBCD.B Dr,Dq
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int qqq = XEiJ.regOC >> 9 & 7;
       XEiJ.mpuCycleCount++;
       int x;
       XEiJ.regRn[qqq] = ~0xff & (x = XEiJ.regRn[qqq]) | irpSbcd (x, XEiJ.regRn[ea]);
     } else {  //SBCD.B -(Ar),-(Aq)
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount += 2;
       m60Incremented -= 1L << (ea << 3);
       int a = m60Address = --XEiJ.regRn[ea];  //このr[ea]はアドレスレジスタ
@@ -12190,17 +13605,26 @@ public class MC68060 {
   public static void irpOrToMemWord () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea >= XEiJ.EA_MM) {  //OR.W Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltWord (ea);
       int z;
       mmuWriteWordData (a, z = XEiJ.regRn[XEiJ.regOC >> 9 & 7] | mmuModifyWordSignData (a, XEiJ.regSRS), XEiJ.regSRS);
       XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | (char) z - 1 >> 31 & XEiJ.REG_CCR_Z | ((short) z < 0 ? XEiJ.REG_CCR_N : 0);  //ccr_tst_word
     } else if (ea < XEiJ.EA_AR) {  //PACK Dr,Dq,#<data>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount += 2;
       int qqq = XEiJ.regOC >> 9 & 7;
       int t = XEiJ.regRn[ea] + mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
       XEiJ.regRn[qqq] = ~0xff & XEiJ.regRn[qqq] | t >> 4 & 0xf0 | t & 15;
     } else {  //PACK -(Ar),-(Aq),#<data>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int o = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
       m60Incremented -= 2L << (ea << 3);
       int a = m60Address = XEiJ.regRn[ea] -= 2;
@@ -12227,16 +13651,25 @@ public class MC68060 {
   public static void irpOrToMemLong () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea >= XEiJ.EA_MM) {  //OR.L Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltLong (ea);
       int z;
       mmuWriteLongData (a, z = XEiJ.regRn[XEiJ.regOC >> 9 & 7] | mmuModifyLongData (a, XEiJ.regSRS), XEiJ.regSRS);
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X);  //ccr_tst
     } else if (ea < XEiJ.EA_AR) {  //UNPK Dr,Dq,#<data>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int qqq = XEiJ.regOC >> 9 & 7;
       int t = XEiJ.regRn[ea];
       XEiJ.regRn[qqq] = ~0xffff & XEiJ.regRn[qqq] | (char) ((t << 4 & 0x0f00 | t & 15) + mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS));  //pcws
     } else {  //UNPK -(Ar),-(Aq),#<data>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int o = mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcws
       m60Incremented -= 1L << (ea << 3);
       int a = m60Address = --XEiJ.regRn[ea];
@@ -12258,6 +13691,9 @@ public class MC68060 {
   //  DIVSの余りの符号は被除数と一致
   //  M68000PRMでDIVS.Wのアドレッシングモードがデータ可変と書かれているのはデータの間違い
   public static void irpDivsWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     //  X  変化しない
     //  N  ゼロ除算またはオーバーフローのとき不定。商が負のときセット。それ以外はクリア
     //  Z  ゼロ除算またはオーバーフローのとき不定。商が0のときセット。それ以外はクリア
@@ -12304,6 +13740,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //SUB.B <ea>,Dq                                   |-|012346|-|UUUUU|*****|D M+-WXZPI|1001_qqq_000_mmm_rrr
   public static void irpSubToRegByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
@@ -12323,6 +13762,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //SUB.W <ea>,Dq                                   |-|012346|-|UUUUU|*****|DAM+-WXZPI|1001_qqq_001_mmm_rrr
   public static void irpSubToRegWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
@@ -12342,6 +13784,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //SUB.L <ea>,Dq                                   |-|012346|-|UUUUU|*****|DAM+-WXZPI|1001_qqq_010_mmm_rrr
   public static void irpSubToRegLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
     XEiJ.mpuCycleCount++;
@@ -12366,6 +13811,9 @@ public class MC68060 {
   //SUBA.W <ea>,Aq
   //  ソースを符号拡張してロングで減算する
   public static void irpSubaWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     //ADDA/CMPA/SUBA.wl <ea>,Aqで<ea>が(Ar)+,-(Ar)でAr==Aqのとき1サイクル追加
@@ -12389,6 +13837,9 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int a, x, y, z;
     if (ea < XEiJ.EA_MM) {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea < XEiJ.EA_AR) {  //SUBX.B Dr,Dq
         int qqq = XEiJ.regOC >> 9 & 7;
         XEiJ.mpuCycleCount++;
@@ -12412,6 +13863,9 @@ public class MC68060 {
              ((x ^ y) & (x ^ z)) >> 6 & XEiJ.REG_CCR_V |
              (byte) (x & (y ^ z) ^ (y | z)) >> 7 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C));  //ccr_subx_byte
     } else {  //SUB.B Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7];
       a = efaMltByte (ea);
@@ -12435,6 +13889,9 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int a, x, y, z;
     if (ea < XEiJ.EA_MM) {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea < XEiJ.EA_AR) {  //SUBX.W Dr,Dq
         int qqq = XEiJ.regOC >> 9 & 7;
         XEiJ.mpuCycleCount++;
@@ -12458,6 +13915,9 @@ public class MC68060 {
              ((x ^ y) & (x ^ z)) >> 14 & XEiJ.REG_CCR_V |
              (short) (x & (y ^ z) ^ (y | z)) >> 15 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C));  //ccr_subx_word
     } else {  //SUB.W Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       y = (short) XEiJ.regRn[XEiJ.regOC >> 9 & 7];
       a = efaMltWord (ea);
@@ -12480,6 +13940,9 @@ public class MC68060 {
   public static void irpSubToMemLong () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_MM) {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int x;
       int y;
       int z;
@@ -12501,6 +13964,9 @@ public class MC68060 {
              ((x ^ y) & (x ^ z)) >>> 31 << 1 |
              (x & (y ^ z) ^ (y | z)) >> 31 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C));  //ccr_subx
     } else {  //SUB.L Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltLong (ea);
       int x;
@@ -12521,6 +13987,9 @@ public class MC68060 {
   //SUB.L <ea>,Aq                                   |A|012346|-|-----|-----|DAM+-WXZPI|1001_qqq_111_mmm_rrr [SUBA.L <ea>,Aq]
   //CLR.L Ar                                        |A|012346|-|-----|-----| A        |1001_rrr_111_001_rrr [SUBA.L Ar,Ar]
   public static void irpSubaLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     XEiJ.mpuCycleCount++;
     //ADDA/CMPA/SUBA.wl <ea>,Aqで<ea>が(Ar)+,-(Ar)でAr==Aqのとき1サイクル追加
@@ -12544,6 +14013,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //ALINE #<data>                                   |-|012346|-|UUUUU|*****|          |1010_ddd_ddd_ddd_ddd (line 1010 emulator)
   public static void irpAline () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     irpExceptionFormat0 (M68kException.M6E_LINE_1010_EMULATOR << 2, XEiJ.regPC0);  //pcは命令の先頭
   }  //irpAline
 
@@ -12553,6 +14025,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //CMP.B <ea>,Dq                                   |-|012346|-|-UUUU|-****|D M+-WXZPI|1011_qqq_000_mmm_rrr
   public static void irpCmpByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int x;
@@ -12569,6 +14044,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //CMP.W <ea>,Dq                                   |-|012346|-|-UUUU|-****|DAM+-WXZPI|1011_qqq_001_mmm_rrr
   public static void irpCmpWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int x;
@@ -12585,6 +14063,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //CMP.L <ea>,Dq                                   |-|012346|-|-UUUU|-****|DAM+-WXZPI|1011_qqq_010_mmm_rrr
   public static void irpCmpLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int x;
@@ -12605,6 +14086,9 @@ public class MC68060 {
   //CMPA.W <ea>,Aq
   //  ソースを符号拡張してロングで比較する
   public static void irpCmpaWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     //ADDA/CMPA/SUBA.wl <ea>,Aqで<ea>が(Ar)+,-(Ar)でAr==Aqのとき1サイクル追加
@@ -12630,6 +14114,9 @@ public class MC68060 {
   public static void irpEorByte () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea >> 3 == XEiJ.MMM_AR) {  //CMPM.B (Ar)+,(Aq)+
+      if (SSD_ON) {
+        ssdClass = SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount += 2;
       m60Incremented += 1L << (ea << 3);
       int a = m60Address = XEiJ.regRn[ea]++;  //このr[ea]はアドレスレジスタ
@@ -12642,13 +14129,22 @@ public class MC68060 {
       XEiJ.regCCR = (z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X) |
              ((x ^ y) & (x ^ z)) >>> 31 << 1 |
              (x & (y ^ z) ^ (y | z)) >>> 31);  //ccr_cmp
-    } else {
+    } else {  //EOR.B Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       int qqq = XEiJ.regOC >> 9 & 7;
       int z;
       if (ea < XEiJ.EA_AR) {  //EOR.B Dq,Dr
+        if (SSD_ON) {
+          ssdClass = SSD_BOTH;
+        }
         XEiJ.mpuCycleCount++;
         z = XEiJ.regRn[ea] ^= 255 & XEiJ.regRn[qqq];  //0拡張してからEOR
       } else {  //EOR.B Dq,<mem>
+        if (SSD_ON) {
+          ssdClass = SSD_BOTH;
+        }
         XEiJ.mpuCycleCount++;
         int a = efaMltByte (ea);
         mmuWriteByteData (a, z = XEiJ.regRn[qqq] ^ mmuModifyByteSignData (a, XEiJ.regSRS), XEiJ.regSRS);
@@ -12668,6 +14164,9 @@ public class MC68060 {
     int rrr = XEiJ.regOC & 7;
     int mmm = ea >> 3;
     if (mmm == XEiJ.MMM_AR) {  //CMPM.W (Ar)+,(Aq)+
+      if (SSD_ON) {
+        ssdClass = SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount += 2;
       m60Incremented += 2L << (ea << 3);
       int a = m60Address = (XEiJ.regRn[ea] += 2) - 2;  //このr[ea]はアドレスレジスタ
@@ -12680,13 +14179,22 @@ public class MC68060 {
       XEiJ.regCCR = (z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X) |
              ((x ^ y) & (x ^ z)) >>> 31 << 1 |
              (x & (y ^ z) ^ (y | z)) >>> 31);  //ccr_cmp
-    } else {
+    } else {  //EOR.W Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       int qqq = XEiJ.regOC >> 9 & 7;
       int z;
       if (ea < XEiJ.EA_AR) {  //EOR.W Dq,Dr
+        if (SSD_ON) {
+          ssdClass = SSD_BOTH;
+        }
         XEiJ.mpuCycleCount++;
         z = XEiJ.regRn[rrr] ^= (char) XEiJ.regRn[qqq];  //0拡張してからEOR
       } else {  //EOR.W Dq,<mem>
+        if (SSD_ON) {
+          ssdClass = SSD_BOTH;
+        }
         XEiJ.mpuCycleCount++;
         int a = efaMltWord (ea);
         mmuWriteWordData (a, z = XEiJ.regRn[qqq] ^ mmuModifyWordSignData (a, XEiJ.regSRS), XEiJ.regSRS);
@@ -12704,6 +14212,9 @@ public class MC68060 {
   public static void irpEorLong () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea >> 3 == XEiJ.MMM_AR) {  //CMPM.L (Ar)+,(Aq)+
+      if (SSD_ON) {
+        ssdClass = SSD_UNTIL;
+      }
       XEiJ.mpuCycleCount += 2;
       m60Incremented += 4L << (ea << 3);
       int a = m60Address = (XEiJ.regRn[ea] += 4) - 4;  //このr[ea]はアドレスレジスタ
@@ -12716,13 +14227,22 @@ public class MC68060 {
       XEiJ.regCCR = (z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X) |
              ((x ^ y) & (x ^ z)) >>> 31 << 1 |
              (x & (y ^ z) ^ (y | z)) >>> 31);  //ccr_cmp
-    } else {
+    } else {  //EOR.L Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       int qqq = XEiJ.regOC >> 9 & 7;
       int z;
       if (ea < XEiJ.EA_AR) {  //EOR.L Dq,Dr
+        if (SSD_ON) {
+          ssdClass = SSD_BOTH;
+        }
         XEiJ.mpuCycleCount++;
         XEiJ.regRn[ea] = z = XEiJ.regRn[ea] ^ XEiJ.regRn[qqq];
       } else {  //EOR.L Dq,<mem>
+        if (SSD_ON) {
+          ssdClass = SSD_BOTH;
+        }
         XEiJ.mpuCycleCount++;
         int a = efaMltLong (ea);
         mmuWriteLongData (a, z = mmuModifyLongData (a, XEiJ.regSRS) ^ XEiJ.regRn[qqq], XEiJ.regSRS);
@@ -12738,6 +14258,9 @@ public class MC68060 {
   //CMPA.L <ea>,Aq                                  |-|012346|-|-UUUU|-****|DAM+-WXZPI|1011_qqq_111_mmm_rrr
   //CMP.L <ea>,Aq                                   |A|012346|-|-UUUU|-****|DAM+-WXZPI|1011_qqq_111_mmm_rrr [CMPA.L <ea>,Aq]
   public static void irpCmpaLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     //ADDA/CMPA/SUBA.wl <ea>,Aqで<ea>が(Ar)+,-(Ar)でAr==Aqのとき1サイクル追加
@@ -12759,6 +14282,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //AND.B <ea>,Dq                                   |-|012346|-|-UUUU|-**00|D M+-WXZPI|1100_qqq_000_mmm_rrr
   public static void irpAndToRegByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.MPU_TSTB_TABLE[255 & (XEiJ.regRn[XEiJ.regOC >> 9 & 7] &= ~255 | (ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadByteSignExword ((XEiJ.regPC += 2) - 1, XEiJ.regSRS) : mmuReadByteSignData (efaAnyByte (ea), XEiJ.regSRS)))];  //ccr_tst_byte。pcbs。イミディエイトを分離。1拡張してからAND
@@ -12770,6 +14296,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //AND.W <ea>,Dq                                   |-|012346|-|-UUUU|-**00|D M+-WXZPI|1100_qqq_001_mmm_rrr
   public static void irpAndToRegWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int z = XEiJ.regRn[XEiJ.regOC >> 9 & 7] &= ~65535 | (ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadWordSignExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS) : mmuReadWordSignData (efaAnyWord (ea), XEiJ.regSRS));  //pcws。イミディエイトを分離。1拡張してからAND
@@ -12782,6 +14311,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //AND.L <ea>,Dq                                   |-|012346|-|-UUUU|-**00|D M+-WXZPI|1100_qqq_010_mmm_rrr
   public static void irpAndToRegLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int z = XEiJ.regRn[XEiJ.regOC >> 9 & 7] &= ea < XEiJ.EA_AR ? XEiJ.regRn[ea] : ea == XEiJ.EA_IM ? mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) : mmuReadLongData (efaAnyLong (ea), XEiJ.regSRS);  //pcls。イミディエイトを分離
@@ -12794,6 +14326,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MULU.W <ea>,Dq                                  |-|012346|-|-UUUU|-***0|D M+-WXZPI|1100_qqq_011_mmm_rrr
   public static void irpMuluWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount += 2;
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
@@ -12813,16 +14348,25 @@ public class MC68060 {
   public static void irpAndToMemByte () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea >= XEiJ.EA_MM) {  //AND.B Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltByte (ea);
       int z = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & mmuModifyByteSignData (a, XEiJ.regSRS);
       mmuWriteByteData (a, z, XEiJ.regSRS);
       XEiJ.regCCR = XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.MPU_TSTB_TABLE[255 & z];  //ccr_tst_byte
     } else if (ea < XEiJ.EA_AR) {  //ABCD.B Dr,Dq
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int qqq = XEiJ.regOC >> 9 & 7;
       XEiJ.mpuCycleCount++;
       XEiJ.regRn[qqq] = ~0xff & XEiJ.regRn[qqq] | irpAbcd (XEiJ.regRn[qqq], XEiJ.regRn[ea]);
     } else {  //ABCD.B -(Ar),-(Aq)
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount += 2;
       m60Incremented -= 1L << (ea << 3);
       int a = m60Address = --XEiJ.regRn[ea];  //このr[ea]はアドレスレジスタ
@@ -12844,6 +14388,9 @@ public class MC68060 {
   public static void irpAndToMemWord () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_MM) {  //EXG
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount++;
       if (ea < XEiJ.EA_AR) {  //EXG.L Dq,Dr
         int qqq = XEiJ.regOC >> 9 & 7;
@@ -12857,6 +14404,9 @@ public class MC68060 {
         XEiJ.regRn[ea] = t;  //このr[ea]はアドレスレジスタ
       }
     } else {  //AND.W Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltWord (ea);
       int z = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & mmuModifyWordSignData (a, XEiJ.regSRS);
@@ -12875,11 +14425,17 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
     if (ea >> 3 == XEiJ.MMM_AR) {  //EXG.L Dq,Ar
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount++;
       int t = XEiJ.regRn[qqq];
       XEiJ.regRn[qqq] = XEiJ.regRn[ea];  //このr[ea]はアドレスレジスタ
       XEiJ.regRn[ea] = t;  //このr[ea]はアドレスレジスタ
     } else {  //AND.L Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltLong (ea);
       int z;
@@ -12894,6 +14450,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //MULS.W <ea>,Dq                                  |-|012346|-|-UUUU|-***0|D M+-WXZPI|1100_qqq_111_mmm_rrr
   public static void irpMulsWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount += 2;
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
@@ -12909,6 +14468,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //ADD.B <ea>,Dq                                   |-|012346|-|UUUUU|*****|D M+-WXZPI|1101_qqq_000_mmm_rrr
   public static void irpAddToRegByte () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
@@ -12928,6 +14490,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //ADD.W <ea>,Dq                                   |-|012346|-|UUUUU|*****|DAM+-WXZPI|1101_qqq_001_mmm_rrr
   public static void irpAddToRegWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
@@ -12947,6 +14512,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //ADD.L <ea>,Dq                                   |-|012346|-|UUUUU|*****|DAM+-WXZPI|1101_qqq_010_mmm_rrr
   public static void irpAddToRegLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int qqq = XEiJ.regOC >> 9 & 7;
@@ -12970,6 +14538,9 @@ public class MC68060 {
   //ADDA.W <ea>,Aq
   //  ソースを符号拡張してロングで加算する
   public static void irpAddaWord () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     //ADDA/CMPA/SUBA.wl <ea>,Aqで<ea>が(Ar)+,-(Ar)でAr==Aqのとき1サイクル追加
@@ -12993,6 +14564,9 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int a, x, y, z;
     if (ea < XEiJ.EA_MM) {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea < XEiJ.EA_AR) {  //ADDX.B Dr,Dq
         int qqq = XEiJ.regOC >> 9 & 7;
         XEiJ.mpuCycleCount++;
@@ -13016,6 +14590,9 @@ public class MC68060 {
              ((x ^ z) & (y ^ z)) >> 6 & XEiJ.REG_CCR_V |
              (byte) ((x | y) ^ (x ^ y) & z) >> 7 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C));  //ccr_addx_byte
     } else {  //ADD.B Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7];
       a = efaMltByte (ea);
@@ -13039,6 +14616,9 @@ public class MC68060 {
     int ea = XEiJ.regOC & 63;
     int a, x, y, z;
     if (ea < XEiJ.EA_MM) {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       if (ea < XEiJ.EA_AR) {  //ADDX.W Dr,Dq
         int qqq = XEiJ.regOC >> 9 & 7;
         XEiJ.mpuCycleCount++;
@@ -13062,6 +14642,9 @@ public class MC68060 {
              ((x ^ z) & (y ^ z)) >> 14 & XEiJ.REG_CCR_V |
              (short) ((x | y) ^ (x ^ y) & z) >> 15 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C));  //ccr_addx_word
     } else {  //ADD.W Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       a = efaMltWord (ea);
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7];
@@ -13084,6 +14667,9 @@ public class MC68060 {
   public static void irpAddToMemLong () throws M68kException {
     int ea = XEiJ.regOC & 63;
     if (ea < XEiJ.EA_MM) {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       int x;
       int y;
       int z;
@@ -13105,6 +14691,9 @@ public class MC68060 {
              ((x ^ z) & (y ^ z)) >>> 31 << 1 |
              ((x | y) ^ (x ^ y) & z) >> 31 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C));  //ccr_addx
     } else {  //ADD.L Dq,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       XEiJ.mpuCycleCount++;
       int a = efaMltLong (ea);
       int x;
@@ -13124,6 +14713,9 @@ public class MC68060 {
   //ADDA.L <ea>,Aq                                  |-|012346|-|-----|-----|DAM+-WXZPI|1101_qqq_111_mmm_rrr
   //ADD.L <ea>,Aq                                   |A|012346|-|-----|-----|DAM+-WXZPI|1101_qqq_111_mmm_rrr [ADDA.L <ea>,Aq]
   public static void irpAddaLong () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     int ea = XEiJ.regOC & 63;
     XEiJ.mpuCycleCount++;
     //ADDA/CMPA/SUBA.wl <ea>,Aqで<ea>が(Ar)+,-(Ar)でAr==Aqのとき1サイクル追加
@@ -13239,16 +14831,25 @@ public class MC68060 {
     XEiJ.mpuCycleCount++;
     switch (XEiJ.regOC >> 3 & 0b111_000 >> 3) {
     case 0b000_000 >> 3:  //ASR.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = ~0xff & x | 0xff & (z = (t = (byte) x >> y) >> 1);
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | -(t & 1) & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b001_000 >> 3:  //LSR.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = ~0xff & x | (z = (t = (0xff & x) >>> y) >>> 1);
       XEiJ.regCCR = (z == 0 ? XEiJ.REG_CCR_Z : 0) | -(t & 1) & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b010_000 >> 3:  //ROXR.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       z = (XEiJ.regCCR & XEiJ.REG_CCR_X) << 7 - 4 | (0xff & x) >>> 1;
       if (y == 1 - 1) {  //y=data-1=1-1
@@ -13260,11 +14861,17 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | -(t & 1) & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b011_000 >> 3:  //ROR.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regOC >> 9 & 7;  //y=data&7
       XEiJ.regRn[rrr] = ~0xff & x | 0xff & (z = (byte) (x << 8 - y | (0xff & x) >>> y));
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X) | z >>> 7 & 1;  //Xは変化しない。Cは結果の最上位ビット
       break;
     case 0b100_000 >> 3:  //ASR.B Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {  //y=data=0
         z = (byte) x;
@@ -13276,6 +14883,9 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | t;
       break;
     case 0b101_000 >> 3:  //LSR.B Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {  //y=data=0
         z = (byte) x;
@@ -13286,6 +14896,9 @@ public class MC68060 {
       }
       break;
     case 0b110_000 >> 3:  //ROXR.B Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       //y %= 9;
       y = (y & 7) - (y >> 3);  //y=data=-7～7
@@ -13307,6 +14920,9 @@ public class MC68060 {
       break;
     case 0b111_000 >> 3:  //ROR.B Dq,Dr
     default:
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {
         z = (byte) x;
@@ -13416,16 +15032,25 @@ public class MC68060 {
     XEiJ.mpuCycleCount++;
     switch (XEiJ.regOC >> 3 & 0b111_000 >> 3) {
     case 0b000_000 >> 3:  //ASR.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = ~0xffff & x | (char) (z = (t = (short) x >> y) >> 1);
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | -(t & 1) & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b001_000 >> 3:  //LSR.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = ~0xffff & x | (z = (t = (char) x >>> y) >>> 1);
       XEiJ.regCCR = (z == 0 ? XEiJ.REG_CCR_Z : 0) | -(t & 1) & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b010_000 >> 3:  //ROXR.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       z = (XEiJ.regCCR & XEiJ.REG_CCR_X) << 15 - 4 | (char) x >>> 1;
       if (y == 1 - 1) {  //y=data-1=1-1
@@ -13437,11 +15062,17 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | -(t & 1) & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b011_000 >> 3:  //ROR.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = ~0xffff & x | (char) (z = (short) (x << 16 - 1 - y | (char) x >>> y + 1));
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X) | z >>> 15 & 1;  //Xは変化しない。Cは結果の最上位ビット
       break;
     case 0b100_000 >> 3:  //ASR.W Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {  //y=data=0
         z = (short) x;
@@ -13453,6 +15084,9 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | t;
       break;
     case 0b101_000 >> 3:  //LSR.W Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {  //y=data=0
         z = (short) x;
@@ -13463,6 +15097,9 @@ public class MC68060 {
       }
       break;
     case 0b110_000 >> 3:  //ROXR.W Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       //y %= 17;
       y = (y & 15) - (y >> 4);  //y=data=-3～15
@@ -13484,6 +15121,9 @@ public class MC68060 {
       break;
     case 0b111_000 >> 3:  //ROR.W Dq,Dr
     default:
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {
         z = (short) x;
@@ -13589,16 +15229,25 @@ public class MC68060 {
     XEiJ.mpuCycleCount++;
     switch (XEiJ.regOC >> 3 & 0b111_000 >> 3) {
     case 0b000_000 >> 3:  //ASR.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = z = (t = x >> y) >> 1;
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | -(t & 1) & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b001_000 >> 3:  //LSR.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = z = (t = x >>> y) >>> 1;
       XEiJ.regCCR = (z == 0 ? XEiJ.REG_CCR_Z : 0) | -(t & 1) & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b010_000 >> 3:  //ROXR.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       z = (XEiJ.regCCR & XEiJ.REG_CCR_X) << 31 - 4 | x >>> 1;
       if (y == 1 - 1) {  //y=data-1=1-1
@@ -13610,11 +15259,17 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | -(t & 1) & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b011_000 >> 3:  //ROR.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = z = x << ~y | x >>> y + 1;  //Javaのシフト演算子は5ビットでマスクされるので32-1-yを~yに省略
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X) | z >>> 31;  //Xは変化しない。Cは結果の最上位ビット
       break;
     case 0b100_000 >> 3:  //ASR.L Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {  //y=data=0
         z = x;
@@ -13626,6 +15281,9 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | t;
       break;
     case 0b101_000 >> 3:  //LSR.L Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {  //y=data=0
         z = x;
@@ -13636,6 +15294,9 @@ public class MC68060 {
       }
       break;
     case 0b110_000 >> 3:  //ROXR.L Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       //y %= 33;
       y -= 32 - y >> 6 & 33;  //y=data=0～32
@@ -13656,6 +15317,9 @@ public class MC68060 {
       break;
     case 0b111_000 >> 3:  //ROR.L Dq,Dr
     default:
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {
         z = x;
@@ -13692,6 +15356,9 @@ public class MC68060 {
   //    V  常にクリア
   //    C  countが0のときクリア。他は最後に押し出されたビット
   public static void irpAsrToMem () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int a = efaMltWord (ea);
@@ -13796,16 +15463,25 @@ public class MC68060 {
     XEiJ.mpuCycleCount++;
     switch (XEiJ.regOC >> 3 & 0b111_000 >> 3) {
     case 0b000_000 >> 3:  //ASL.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = ~0xff & x | 0xff & (z = (byte) ((t = x << y) << 1));
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | (z >> y + 1 != (byte) x ? XEiJ.REG_CCR_V : 0) | (byte) t >> 7 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //VはASRで元に戻せないときセット。XとCは最後に押し出されたビット
       break;
     case 0b001_000 >> 3:  //LSL.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = ~0xff & x | 0xff & (z = (byte) ((t = x << y) << 1));
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | (byte) t >> 7 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b010_000 >> 3:  //ROXL.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       z = x << 1 | XEiJ.regCCR >> 4 & 1;
       if (y == 1 - 1) {  //y=data-1=1-1
@@ -13817,11 +15493,17 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | (byte) t >> 7 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b011_000 >> 3:  //ROL.B #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regOC >> 9 & 7;  //y=data&7
       XEiJ.regRn[rrr] = ~0xff & x | 0xff & (z = (byte) (x << y | (0xff & x) >>> 8 - y));
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X) | z & 1;  //Xは変化しない。Cは結果の最下位ビット
       break;
     case 0b100_000 >> 3:  //ASL.B Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y <= 7) {  //y=data=0～7
         if (y == 0) {  //y=data=0
@@ -13838,6 +15520,9 @@ public class MC68060 {
       }
       break;
     case 0b101_000 >> 3:  //LSL.B Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {  //y=data=0
         z = (byte) x;
@@ -13849,6 +15534,9 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | t;
       break;
     case 0b110_000 >> 3:  //ROXL.B Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       //y %= 9;
       y = (y & 7) - (y >> 3);  //y=data=-7～7
@@ -13870,6 +15558,9 @@ public class MC68060 {
       break;
     case 0b111_000 >> 3:  //ROL.B Dq,Dr
     default:
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {
         z = (byte) x;
@@ -13980,16 +15671,25 @@ public class MC68060 {
     XEiJ.mpuCycleCount++;
     switch (XEiJ.regOC >> 3 & 0b111_000 >> 3) {
     case 0b000_000 >> 3:  //ASL.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = ~0xffff & x | (char) (z = (short) ((t = x << y) << 1));
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | (z >> y + 1 != (short) x ? XEiJ.REG_CCR_V : 0) | (short) t >> 15 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //VはASRで元に戻せないときセット。XとCは最後に押し出されたビット
       break;
     case 0b001_000 >> 3:  //LSL.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = ~0xffff & x | (char) (z = (short) ((t = x << y) << 1));
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | (short) t >> 15 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b010_000 >> 3:  //ROXL.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       z = x << 1 | XEiJ.regCCR >> 4 & 1;
       if (y == 1 - 1) {  //y=data-1=1-1
@@ -14001,11 +15701,17 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | (short) t >> 15 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b011_000 >> 3:  //ROL.W #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = ~0xffff & x | (char) (z = (short) (x << y + 1 | (char) x >>> 16 - 1 - y));
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X) | z & 1;  //Xは変化しない。Cは結果の最下位ビット
       break;
     case 0b100_000 >> 3:  //ASL.W Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y <= 15) {  //y=data=0～15
         if (y == 0) {  //y=data=0
@@ -14022,6 +15728,9 @@ public class MC68060 {
       }
       break;
     case 0b101_000 >> 3:  //LSL.W Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {  //y=data=0
         z = (short) x;
@@ -14033,6 +15742,9 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | t;
       break;
     case 0b110_000 >> 3:  //ROXL.W Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       //y %= 17;
       y = (y & 15) - (y >> 4);  //y=data=-3～15
@@ -14054,6 +15766,9 @@ public class MC68060 {
       break;
     case 0b111_000 >> 3:  //ROL.W Dq,Dr
     default:
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {
         z = (short) x;
@@ -14160,16 +15875,25 @@ public class MC68060 {
     XEiJ.mpuCycleCount++;
     switch (XEiJ.regOC >> 3 & 0b111_000 >> 3) {
     case 0b000_000 >> 3:  //ASL.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = z = (t = x << y) << 1;
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | (z >> y + 1 != x ? XEiJ.REG_CCR_V : 0) | t >> 31 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //VはASRで元に戻せないときセット。XとCは最後に押し出されたビット
       break;
     case 0b001_000 >> 3:  //LSL.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = z = (t = x << y) << 1;
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | t >> 31 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b010_000 >> 3:  //ROXL.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       z = x << 1 | XEiJ.regCCR >> 4 & 1;
       if (y == 1 - 1) {  //y=data-1=1-1
@@ -14181,11 +15905,17 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | t >> 31 & (XEiJ.REG_CCR_X | XEiJ.REG_CCR_C);  //XとCは最後に押し出されたビット
       break;
     case 0b011_000 >> 3:  //ROL.L #<data>,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = (XEiJ.regOC >> 9) - 1 & 7;  //y=data-1=1-1～8-1
       XEiJ.regRn[rrr] = z = x << y + 1 | x >>> ~y;  //Javaのシフト演算子は5ビットでマスクされるので32-1-yを~yに省略
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.regCCR & XEiJ.REG_CCR_X | XEiJ.REG_CCR_Z : XEiJ.regCCR & XEiJ.REG_CCR_X) | z & 1;  //Xは変化しない。Cは結果の最下位ビット
       break;
     case 0b100_000 >> 3:  //ASL.L Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y <= 31) {  //y=data=0～31
         if (y == 0) {  //y=data=0
@@ -14202,6 +15932,9 @@ public class MC68060 {
       }
       break;
     case 0b101_000 >> 3:  //LSL.L Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {  //y=data=0
         z = x;
@@ -14213,6 +15946,9 @@ public class MC68060 {
       XEiJ.regCCR = z >> 28 & XEiJ.REG_CCR_N | (z == 0 ? XEiJ.REG_CCR_Z : 0) | t;
       break;
     case 0b110_000 >> 3:  //ROXL.L Dq,Dr
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       //y %= 33;
       y -= 32 - y >> 6 & 33;  //y=data=0～32
@@ -14233,6 +15969,9 @@ public class MC68060 {
       break;
     case 0b111_000 >> 3:  //ROL.L Dq,Dr
     default:
+      if (SSD_ON) {
+        ssdClass = SSD_BOTH;
+      }
       y = XEiJ.regRn[XEiJ.regOC >> 9 & 7] & 63;  //y=0～63。Javaのシフト演算子は5ビットでマスクされることに注意
       if (y == 0) {
         z = x;
@@ -14269,6 +16008,9 @@ public class MC68060 {
   //    V  ASRで元に戻せないときセット。他はクリア
   //    C  countが0のときクリア。他は最後に押し出されたビット
   public static void irpAslToMem () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int a = efaMltWord (ea);
@@ -14305,6 +16047,9 @@ public class MC68060 {
   //    V  常にクリア
   //    C  countが0のときクリア。他は最後に押し出されたビット
   public static void irpLsrToMem () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int a = efaMltWord (ea);
@@ -14339,6 +16084,9 @@ public class MC68060 {
   //    V  常にクリア
   //    C  countが0のときクリア。他は最後に押し出されたビット
   public static void irpLslToMem () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int a = efaMltWord (ea);
@@ -14375,6 +16123,9 @@ public class MC68060 {
   //    V  常にクリア
   //    C  countが0のときXのコピー。他は最後に押し出されたビット
   public static void irpRoxrToMem () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int a = efaMltWord (ea);
@@ -14411,6 +16162,9 @@ public class MC68060 {
   //    V  常にクリア
   //    C  countが0のときXのコピー。他は最後に押し出されたビット
   public static void irpRoxlToMem () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int a = efaMltWord (ea);
@@ -14445,6 +16199,9 @@ public class MC68060 {
   //    V  常にクリア
   //    C  countが0のときクリア。他は結果の最上位ビット
   public static void irpRorToMem () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int a = efaMltWord (ea);
@@ -14480,6 +16237,9 @@ public class MC68060 {
   //    V  常にクリア
   //    C  countが0のときクリア。他は結果の最下位ビット
   public static void irpRolToMem () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int a = efaMltWord (ea);
@@ -14501,6 +16261,9 @@ public class MC68060 {
   //BFTST <ea>{Do:#w}                               |-|--2346|-|-UUUU|-**00|D M  WXZP |1110_100_011_mmm_rrr-0000100ooo0wwwww
   //BFTST <ea>{Do:Dw}                               |-|--2346|-|-UUUU|-**00|D M  WXZP |1110_100_011_mmm_rrr-0000100ooo100www
   public static void irpBftst () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0000_111_111_111_111) != 0 ||
         (w & 0b0000_111_111_000_000) > 0b0000_100_111_000_000 ||
@@ -14539,6 +16302,9 @@ public class MC68060 {
   //BFEXTU <ea>{Do:#w},Dn                           |-|--2346|-|-UUUU|-**00|D M  WXZP |1110_100_111_mmm_rrr-0nnn100ooo0wwwww
   //BFEXTU <ea>{Do:Dw},Dn                           |-|--2346|-|-UUUU|-**00|D M  WXZP |1110_100_111_mmm_rrr-0nnn100ooo100www
   public static void irpBfextu () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0111_111_111_111_111) != 0 ||
         (w & 0b0000_111_111_000_000) > 0b0000_100_111_000_000 ||
@@ -14579,6 +16345,9 @@ public class MC68060 {
   //BFCHG <ea>{Do:#w}                               |-|--2346|-|-UUUU|-**00|D M  WXZ  |1110_101_011_mmm_rrr-0000100ooo0wwwww
   //BFCHG <ea>{Do:Dw}                               |-|--2346|-|-UUUU|-**00|D M  WXZ  |1110_101_011_mmm_rrr-0000100ooo100www
   public static void irpBfchg () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0000_111_111_111_111) != 0 ||
         (w & 0b0000_111_111_000_000) > 0b0000_100_111_000_000 ||
@@ -14658,6 +16427,9 @@ public class MC68060 {
   //BFEXTS <ea>{Do:#w},Dn                           |-|--2346|-|-UUUU|-**00|D M  WXZP |1110_101_111_mmm_rrr-0nnn100ooo0wwwww
   //BFEXTS <ea>{Do:Dw},Dn                           |-|--2346|-|-UUUU|-**00|D M  WXZP |1110_101_111_mmm_rrr-0nnn100ooo100www
   public static void irpBfexts () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0111_111_111_111_111) != 0 ||
         (w & 0b0000_111_111_000_000) > 0b0000_100_111_000_000 ||
@@ -14697,6 +16469,9 @@ public class MC68060 {
   //BFCLR <ea>{Do:#w}                               |-|--2346|-|-UUUU|-**00|D M  WXZ  |1110_110_011_mmm_rrr-0000100ooo0wwwww
   //BFCLR <ea>{Do:Dw}                               |-|--2346|-|-UUUU|-**00|D M  WXZ  |1110_110_011_mmm_rrr-0000100ooo100www
   public static void irpBfclr () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0000_111_111_111_111) != 0 ||
         (w & 0b0000_111_111_000_000) > 0b0000_100_111_000_000 ||
@@ -14782,6 +16557,9 @@ public class MC68060 {
   //BFFFO <ea>{Do:#w},Dn                            |-|--2346|-|-UUUU|-**00|D M  WXZP |1110_110_111_mmm_rrr-0nnn100ooo0wwwww
   //BFFFO <ea>{Do:Dw},Dn                            |-|--2346|-|-UUUU|-**00|D M  WXZP |1110_110_111_mmm_rrr-0nnn100ooo100www
   public static void irpBfffo () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0111_111_111_111_111) != 0 ||
         (w & 0b0000_111_111_000_000) > 0b0000_100_111_000_000 ||
@@ -14838,6 +16616,9 @@ public class MC68060 {
   //BFSET <ea>{Do:#w}                               |-|--2346|-|-UUUU|-**00|D M  WXZ  |1110_111_011_mmm_rrr-0000100ooo0wwwww
   //BFSET <ea>{Do:Dw}                               |-|--2346|-|-UUUU|-**00|D M  WXZ  |1110_111_011_mmm_rrr-0000100ooo100www
   public static void irpBfset () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0000_111_111_111_111) != 0 ||
         (w & 0b0000_111_111_000_000) > 0b0000_100_111_000_000 ||
@@ -14917,6 +16698,9 @@ public class MC68060 {
   //BFINS Dn,<ea>{Do:#w}                            |-|--2346|-|-UUUU|-**00|D M  WXZ  |1110_111_111_mmm_rrr-0nnn100ooo0wwwww
   //BFINS Dn,<ea>{Do:Dw}                            |-|--2346|-|-UUUU|-**00|D M  WXZ  |1110_111_111_mmm_rrr-0nnn100ooo100www
   public static void irpBfins () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & ~0b0111_111_111_111_111) != 0 ||
         (w & 0b0000_111_111_000_000) > 0b0000_100_111_000_000 ||
@@ -15535,6 +17319,18 @@ public class MC68060 {
       irpFline ();
       break fgen;
     }
+    if (SSD_ON) {
+      //基本はpOEP-until-last
+      //以下はpOEP-only
+      //  FBcc
+      //  FMOVE 制御レジスタ
+      //  FMOVEM
+      //  FNOP (これはFBF)
+      //  F<op> Dr,FPn
+      //  F<op> #<data>,FPn
+      //  F<op>.x <mem>,FPn
+      ssdClass = SSD_UNTIL;
+    }
     XEiJ.mpuCycleCount++;
     int ea = XEiJ.regOC & 63;
     int a = XEiJ.regPC;
@@ -15563,10 +17359,16 @@ public class MC68060 {
           XEiJ.mpuCycleCount += 3;
           int i;
           if (ea < XEiJ.EA_AR) {  //Dr
+            if (SSD_ON) {
+              ssdClass = SSD_ONLY;
+            }
             XEiJ.mpuCycleCount += 2;
             //a = 0;
             i = XEiJ.regRn[ea];
           } else if (ea == XEiJ.EA_IM) {  //#<data>
+            if (SSD_ON) {
+              ssdClass = SSD_ONLY;
+            }
             a = XEiJ.regPC;
             XEiJ.regPC = a + 4;
             i = mmuReadLongExword (a, XEiJ.regSRS);  //pcls
@@ -15582,10 +17384,16 @@ public class MC68060 {
         {
           int i;
           if (ea < XEiJ.EA_AR) {  //Dr
+            if (SSD_ON) {
+              ssdClass = SSD_ONLY;
+            }
             XEiJ.mpuCycleCount += 2;
             //a = 0;
             i = XEiJ.regRn[ea];
           } else if (ea == XEiJ.EA_IM) {  //#<data>
+            if (SSD_ON) {
+              ssdClass = SSD_ONLY;
+            }
             a = XEiJ.regPC;
             XEiJ.regPC = a + 4;
             i = mmuReadLongExword (a, XEiJ.regSRS);  //pcls
@@ -15598,6 +17406,9 @@ public class MC68060 {
         break;
 
       case 0b010:  //$48xx-$4Bxx: Fop.X <ea>,FPn
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
+        }
         {
           int[] ib = new int[3];
           if (ea == 074) {  //#<data>
@@ -15630,6 +17441,9 @@ public class MC68060 {
         break;
 
       case 0b011:  //$4Cxx-$4Fxx: Fop.P <ea>,FPn
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
+        }
         {
           int[] ib = new int[3];
           if (ea == 074) {  //#<data>
@@ -15667,10 +17481,16 @@ public class MC68060 {
           XEiJ.mpuCycleCount += 3;
           int i;
           if (ea < XEiJ.EA_AR) {  //Dr
+            if (SSD_ON) {
+              ssdClass = SSD_ONLY;
+            }
             XEiJ.mpuCycleCount += 2;
             //a = 0;
             i = (short) XEiJ.regRn[ea];
           } else if (ea == XEiJ.EA_IM) {  //#<data>
+            if (SSD_ON) {
+              ssdClass = SSD_ONLY;
+            }
             a = XEiJ.regPC;
             XEiJ.regPC = a + 2;
             i = mmuReadWordSignExword (a, XEiJ.regSRS);  //pcws
@@ -15686,6 +17506,9 @@ public class MC68060 {
         {
           long l;
           if (ea == XEiJ.EA_IM) {  //#<data>
+            if (SSD_ON) {
+              ssdClass = SSD_ONLY;
+            }
             a = XEiJ.regPC;
             XEiJ.regPC = a + 8;
             l = mmuReadQuadExword (a, XEiJ.regSRS);
@@ -15702,10 +17525,16 @@ public class MC68060 {
           XEiJ.mpuCycleCount += 3;
           int i;
           if (ea < XEiJ.EA_AR) {  //Dr
+            if (SSD_ON) {
+              ssdClass = SSD_ONLY;
+            }
             XEiJ.mpuCycleCount += 2;
             //a = 0;
             i = (byte) XEiJ.regRn[ea];
           } else if (ea == XEiJ.EA_IM) {  //#<data>
+            if (SSD_ON) {
+              ssdClass = SSD_ONLY;
+            }
             a = XEiJ.regPC;
             XEiJ.regPC = a + 2;
             i = mmuReadByteSignExword (a + 1, XEiJ.regSRS);  //pcbs
@@ -16874,6 +18703,9 @@ public class MC68060 {
 
 
     case 0b100:  //$8xxx-$9xxx: FMOVEM.L <ea>,FPCR/FPSR/FPIAR
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount += 6;
       //  FMOVEM命令は例外を発生させずFPCR/FPSR/FPIARも(デスティネーションに書かれたもの以外)変化しない
       //  格納順序はFPCRが下位アドレス(連結したとき上位),FPIARが上位アドレス(連結したとき下位)
@@ -16939,6 +18771,9 @@ public class MC68060 {
 
 
     case 0b101:  //$Axxx-$Bxxx: FMOVEM.L FPCR/FPSR/FPIAR,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       XEiJ.mpuCycleCount += 4;
 
       {
@@ -16987,6 +18822,9 @@ public class MC68060 {
 
 
     case 0b110:  //$Cxxx-$Dxxx: FMOVEM.X <ea>,<list>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       //     0 <ea>,<list>
       //     1 <list>,<ea>
       //      0 -(Ar)     76543210
@@ -17044,6 +18882,9 @@ public class MC68060 {
 
 
     case 0b111:  //$Exxx-$Fxxx: FMOVEM.X <list>,<ea>
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       {
         if ((m & 2) != 0 && !XEiJ.fpuBox.epbIsFullSpec ()) {  //動的レジスタリスト
           irpExceptionFormat0 (M68kException.M6E_UNIMPLEMENTED_EFFECTIVE << 2, XEiJ.regPC0);  //pcは命令の先頭
@@ -17276,6 +19117,9 @@ public class MC68060 {
       irpFline ();
       break fscc;
     }
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.fpuBox.epbFpiar = XEiJ.regPC0;  //FPIARはFMOVEM/FMOVE FPcr/FSAVE/FRESTORE以外の命令で例外が発生しなくても更新される
     int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz。拡張ワード
     if ((w & 0b010000) != 0 && (XEiJ.fpuBox.epbFpsr & XEiJ.FPU_FPSR_NAN) != 0) {  //IEEEノンアウェアテストでNANがセットされているとき
@@ -17410,7 +19254,6 @@ public class MC68060 {
         break fbcc;
       }
     }
-    XEiJ.mpuCycleCount++;
     int t = XEiJ.regPC;  //pc0+2
     XEiJ.regPC = t + 2;  //pc0+4
     t += mmuReadWordSignExword (t, XEiJ.regSRS);  //pc0+2+16bitディスプレースメント
@@ -17418,7 +19261,19 @@ public class MC68060 {
       //MC68060のBcc/DBcc/FBccは分岐先のアドレスが奇数のとき分岐しなくてもアドレスエラーになる。FDBccは分岐するときだけ
       irpBccAddressError (t);
     }
-    if (XEiJ.FPU_CCMAP_060[(XEiJ.regOC & 63) << 4 | XEiJ.fpuBox.epbFpsr >> 24 & 15]) {  //分岐する
+    final boolean taken = XEiJ.FPU_CCMAP_060[(XEiJ.regOC & 63) << 4 | XEiJ.fpuBox.epbFpsr >> 24 & 15];
+    if (BRP_ON) {
+      int predicted = brpSearch (taken);
+      XEiJ.mpuCycleCount += (predicted < 0 ? (taken ? 8 : 2) :  //予測なし
+                             predicted == 0 ? 2 :  //予測成功
+                             8);  //予測失敗
+    } else {
+      XEiJ.mpuCycleCount += 2;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BRANCH;
+    }
+    if (taken) {  //分岐する
       irpSetPC (t);
     }
   }  //fbcc
@@ -17468,6 +19323,9 @@ public class MC68060 {
       irpFline ();
       break fbcc;
     }
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     XEiJ.fpuBox.epbFpiar = XEiJ.regPC0;  //FPIARはFMOVEM/FMOVE FPcr/FSAVE/FRESTORE以外の命令で例外が発生しなくても更新される
     if ((XEiJ.regOC & 0b010000) != 0 && (XEiJ.fpuBox.epbFpsr & XEiJ.FPU_FPSR_NAN) != 0) {  //IEEEノンアウェアテストでNANがセットされているとき
       XEiJ.fpuBox.epbFpsr |= XEiJ.FPU_FPSR_EXC_BSUN;  //BSUNをセット
@@ -17501,6 +19359,9 @@ public class MC68060 {
     if ((7 & XEiJ.currentOnchipFPU) == 0) {
       irpFline ();
       return;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
     }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
@@ -17536,6 +19397,9 @@ public class MC68060 {
     if ((7 & XEiJ.currentOnchipFPU) == 0) {
       irpFline ();
       return;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
     }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
@@ -17613,6 +19477,9 @@ public class MC68060 {
   //CPUSHP NC,(Ar)                                  |-|----46|P|-----|-----|          |1111_010_000_110_rrr
   //CPUSHA NC                                       |-|----46|P|-----|-----|          |1111_010_000_111_000
   public static void irpCinvCpushNC () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -17656,6 +19523,9 @@ public class MC68060 {
   //CPUSHP DC,(Ar)                                  |-|----46|P|-----|-----|          |1111_010_001_110_rrr
   //CPUSHA DC                                       |-|----46|P|-----|-----|          |1111_010_001_111_000
   public static void irpCinvCpushDC () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -17699,11 +19569,17 @@ public class MC68060 {
   //CPUSHP IC,(Ar)                                  |-|----46|P|-----|-----|          |1111_010_010_110_rrr
   //CPUSHA IC                                       |-|----46|P|-----|-----|          |1111_010_010_111_000
   public static void irpCinvCpushIC () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
     }
     //以下はスーパーバイザモード
+    if (BRP_ON) {
+      brpClearAll ();
+    }
     if (CAT_ON) {
       int a = XEiJ.regRn[8 + (XEiJ.regOC & 0b000_111)];
       switch (XEiJ.regOC & 0b111_000) {
@@ -17742,11 +19618,17 @@ public class MC68060 {
   //CPUSHP BC,(Ar)                                  |-|----46|P|-----|-----|          |1111_010_011_110_rrr
   //CPUSHA BC                                       |-|----46|P|-----|-----|          |1111_010_011_111_000
   public static void irpCinvCpushBC () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
     }
     //以下はスーパーバイザモード
+    if (BRP_ON) {
+      brpClearAll ();
+    }
     if (CAT_ON) {
       int a = XEiJ.regRn[8 + (XEiJ.regOC & 0b000_111)];
       switch (XEiJ.regOC & 0b111_000) {
@@ -17783,6 +19665,9 @@ public class MC68060 {
   //PFLUSHAN                                        |-|----46|P|-----|-----|          |1111_010_100_010_000
   //PFLUSHA                                         |-|----46|P|-----|-----|          |1111_010_100_011_000
   public static void irpPflush () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -17812,6 +19697,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //PLPAW (Ar)                                      |-|-----6|P|-----|-----|          |1111_010_110_001_rrr
   public static void irpPlpaw () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -17831,6 +19719,9 @@ public class MC68060 {
   //PLPAR (Ar)
   //  ReadだがSFCではなくDFCを使う
   public static void irpPlpar () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -17859,55 +19750,39 @@ public class MC68060 {
   //  アドレスの下位4bitは無視される
   //  ポストインクリメントで16増えるとき下位4bitは変化しない
   //  r==nのときMOVE16 (Ar)+,(Ar)+はMOVE16 (Ar),(Ar)+のような動作になる。データは動かずArは16だけ増える(M68060UM 1-21)
+  public static final byte[] MOVE16_M = new byte[16];
   public static void irpMove16 () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regOC <= 0b1111_011_000_011_111) {  //どちらかがxxx.L
-      if (CAT_ON) {
-        catMove16Start ();
-      } else {
-        XEiJ.mpuCycleCount += 18;
-      }
+      XEiJ.mpuCycleCount += 11;
       int arr = XEiJ.regOC - (0b1111_011_000_000_000 - 8);  //8+rrr
       int a = XEiJ.regRn[arr] & -16;
       int x = mmuReadLongExword ((XEiJ.regPC += 4) - 4, XEiJ.regSRS) & -16;  //pcls
       if ((XEiJ.regOC & 0b001_000) == 0) {  //(Ar)→xxx.L
-        long l = mmuReadQuadData (m60Address = a, XEiJ.regSRS);
-        long m = mmuReadQuadSecond (a + 8, XEiJ.regSRS);
-        mmuWriteQuadData (m60Address = x, l, XEiJ.regSRS);
-        mmuWriteQuadSecond (x + 8, m, XEiJ.regSRS);
+        mmuReadLine (MOVE16_M, 0, m60Address = a, XEiJ.regSRS);
+        mmuWriteLine (m60Address = x, MOVE16_M, 0, XEiJ.regSRS);
       } else {  //xxx.L→(An)
-        long l = mmuReadQuadData (m60Address = x, XEiJ.regSRS);
-        long m = mmuReadQuadSecond (x + 8, XEiJ.regSRS);
-        mmuWriteQuadData (m60Address = a, l, XEiJ.regSRS);
-        mmuWriteQuadSecond (a + 8, m, XEiJ.regSRS);
+        mmuReadLine (MOVE16_M, 0, m60Address = x, XEiJ.regSRS);
+        mmuWriteLine (m60Address = a, MOVE16_M, 0, XEiJ.regSRS);
       }
       if ((XEiJ.regOC & 0b010_000) == 0) {  //(Ar)+
         XEiJ.regRn[arr] += 16;  //aはマスクされているのでa+16は不可
       }
-      if (CAT_ON) {
-        catMove16End ();
-      }
     } else if (XEiJ.regOC <= 0b1111_011_000_100_111) {
       int w = mmuReadWordZeroExword ((XEiJ.regPC += 2) - 2, XEiJ.regSRS);  //pcwz
       if ((w & 0b1000111111111111) == 0b1000000000000000) {  //MOVE16 (Ar)+,(As)+
-        if (CAT_ON) {
-          catMove16Start ();
-        } else {
-          XEiJ.mpuCycleCount += 18;
-        }
+        XEiJ.mpuCycleCount += 11;
         int arr = XEiJ.regOC - (0b1111_011_000_100_000 - 8);  //8+rrr
         int a = XEiJ.regRn[arr] & -16;
         int ass = w >> 12;  //8+sss
         int x = XEiJ.regRn[ass] & -16;
-        long l = mmuReadQuadData (m60Address = a, XEiJ.regSRS);
-        long m = mmuReadQuadSecond (a + 8, XEiJ.regSRS);
-        mmuWriteQuadData (m60Address = x, l, XEiJ.regSRS);
-        mmuWriteQuadSecond (x + 8, m, XEiJ.regSRS);
+        mmuReadLine (MOVE16_M, 0, m60Address = a, XEiJ.regSRS);
+        mmuWriteLine (m60Address = x, MOVE16_M, 0, XEiJ.regSRS);
         XEiJ.regRn[arr] += 16;  //aはマスクされているのでa+16は不可
         if (arr != ass) {
           XEiJ.regRn[ass] += 16;  //xはマスクされているのでx+16は不可
-        }
-        if (CAT_ON) {
-          catMove16End ();
         }
       } else {
         M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
@@ -17925,6 +19800,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //LPSTOP.W #<data>                                |-|-----6|P|-----|-----|          |1111_100_000_000_000-0000000111000000-{data}
   public static void irpLpstop () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (XEiJ.regSRS == 0) {  //ユーザモードのとき
       M68kException.m6eNumber = M68kException.M6E_PRIVILEGE_VIOLATION;
       throw M68kException.m6eSignal;
@@ -17942,6 +19820,9 @@ public class MC68060 {
     if (!MainMemory.mmrFEfuncActivated) {
       irpFline ();
       return;
+    }
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
     }
     StringBuilder sb;
     int a0;
@@ -18248,6 +20129,9 @@ public class MC68060 {
   //------------------------------------------------+-+------+-+-----+-----+----------+-------------------------------------
   //FLINE #<data>                                   |-|012346|-|UUUUU|UUUUU|          |1111_ddd_ddd_ddd_ddd (line 1111 emulator)
   public static void irpFline () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_BOTH;
+    }
     irpExceptionFormat0 (M68kException.M6E_LINE_1111_EMULATOR << 2, XEiJ.regPC0);  //pcは命令の先頭
   }  //irpFline
 
@@ -18256,6 +20140,9 @@ public class MC68060 {
   //  命令実行回数をカウントするために分けてある
   //  0x4afcのILLEGAL命令はTASに分類されて未実装実効アドレスで処理されるのでここには来ない
   public static void irpIllegal () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     if (true) {
       M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
       throw M68kException.m6eSignal;
@@ -18377,6 +20264,9 @@ public class MC68060 {
   //EMXNOP                                          |-|012346|-|-----|-----|          |0100_111_000_000_100
   //  エミュレータ拡張命令
   public static void irpEmx () throws M68kException {
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     switch (XEiJ.regOC & 63) {
     case XEiJ.EMX_OPCODE_HFSBOOT & 63:
       XEiJ.mpuCycleCount += 19;
@@ -18423,6 +20313,9 @@ public class MC68060 {
   //  奇数のときはアドレスエラーが発生する
   public static void irpSetPC (int a) throws M68kException {
     if (XEiJ.TEST_BIT_0_SHIFT ? a << 31 - 0 < 0 : (a & 1) != 0) {
+      if (SSD_ON) {
+        ssdClass = SSD_ONLY;
+      }
       M68kException.m6eNumber = M68kException.M6E_ADDRESS_ERROR;
       m60Address = a & -2;  //アドレスを偶数にする
       M68kException.m6eDirection = XEiJ.MPU_WR_READ;
@@ -18784,6 +20677,9 @@ public class MC68060 {
       Thread.dumpStack ();
       break;
     }  //switch
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
     throw M68kException.m6eSignal;
   }  //efaMemByte
@@ -18876,6 +20772,9 @@ public class MC68060 {
       Thread.dumpStack ();
       break;
     }  //switch
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
     throw M68kException.m6eSignal;
   }  //efaMemWord
@@ -18968,6 +20867,9 @@ public class MC68060 {
       Thread.dumpStack ();
       break;
     }  //switch
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
     throw M68kException.m6eSignal;
   }  //efaMemLong
@@ -19060,6 +20962,9 @@ public class MC68060 {
       Thread.dumpStack ();
       break;
     }  //switch
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
     throw M68kException.m6eSignal;
   }  //efaMemQuad
@@ -19152,6 +21057,9 @@ public class MC68060 {
       Thread.dumpStack ();
       break;
     }  //switch
+    if (SSD_ON) {
+      ssdClass = SSD_ONLY;
+    }
     M68kException.m6eNumber = M68kException.M6E_ILLEGAL_INSTRUCTION;
     throw M68kException.m6eSignal;
   }  //efaMemExtd
@@ -22856,322 +24764,453 @@ public class MC68060 {
   //d = mmuReadByteSignData (a, supervisor)
   //  リードバイト符号拡張(データ)
   public static byte mmuReadByteSignData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    byte d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateReadSuperData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateReadUserData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadByteSignData(int,int)
 
   //d = mmuReadByteZeroData (a, supervisor)
   //  リードバイトゼロ拡張(データ)
   public static int mmuReadByteZeroData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateReadSuperData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateReadUserData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadByteZeroData(int,int)
 
   //d = mmuReadByteSignExword (a, supervisor)
   //  リードバイト符号拡張(拡張ワード)
   public static byte mmuReadByteSignExword (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    byte d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_SUPER_CODE;
       int a0 = mmuTranslateReadSuperCode (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_USER_CODE;
       int a0 = mmuTranslateReadUserCode (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadByteSignExword(int,int)
 
   //d = mmuReadByteZeroExword (a, supervisor)
   //  リードバイトゼロ拡張(拡張ワード)
   public static int mmuReadByteZeroExword (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_SUPER_CODE;
       int a0 = mmuTranslateReadSuperCode (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_USER_CODE;
       int a0 = mmuTranslateReadUserCode (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadByteZeroExword(int,int)
 
   //d = mmuReadWordSignData (a, supervisor)
   //  リードワード符号拡張(データ)
   public static int mmuReadWordSignData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateReadSuperData (a);  //a+1が必要なので上書き不可
       if ((a & 1) == 0) {  //偶数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateReadSuperData (a + 1);  //偶数
-        return (d0 << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
+        d = (d0 << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
       }
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateReadUserData (a);  //a+1が必要なので上書き不可
       if ((a & 1) == 0) {  //偶数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateReadUserData (a + 1);  //偶数
-        return (d0 << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
+        d = (d0 << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadWordSignData(int,int)
 
   //d = mmuReadWordZeroData (a, supervisor)
   //  リードワードゼロ拡張(データ)
   public static int mmuReadWordZeroData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateReadSuperData (a);  //a+1が必要なので上書き不可
       if ((a & 1) == 0) {  //偶数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a0);
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateReadSuperData (a + 1);  //偶数
-        return (d0 << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
+        d = (d0 << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
       }
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateReadUserData (a);  //a+1が必要なので上書き不可
       if ((a & 1) == 0) {  //偶数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a0);
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateReadUserData (a + 1);  //偶数
-        return (d0 << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
+        d = (d0 << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadWordZeroData(int,int)
 
   //d = mmuReadWordSignEven (a, supervisor)
   //  リードワード符号拡張(偶数)
   public static int mmuReadWordSignEven (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_DATA;
       a = mmuTranslateReadSuperData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_DATA;
       a = mmuTranslateReadUserData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadWordSignEven(int,int)
 
   //d = mmuReadWordZeroEven (a, supervisor)
   //  リードワードゼロ拡張(偶数)
   public static int mmuReadWordZeroEven (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_DATA;
       a = mmuTranslateReadSuperData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_DATA;
       a = mmuTranslateReadUserData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadWordZeroEven(int,int)
 
   //d = mmuReadWordSignExword (a, supervisor)
   //  リードワード符号拡張(拡張ワード)
   public static int mmuReadWordSignExword (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_CODE;
       a = mmuTranslateReadSuperCode (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_CODE;
       a = mmuTranslateReadUserCode (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadWordSignExword(int,int)
 
   //d = mmuReadWordZeroExword (a, supervisor)
   //  リードワードゼロ拡張(拡張ワード)
   public static int mmuReadWordZeroExword (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_CODE;
       a = mmuTranslateReadSuperCode (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_CODE;
       a = mmuTranslateReadUserCode (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadWordZeroExword(int,int)
 
   //d = mmuReadWordSignOpword (a, supervisor)
   //  リードワード符号拡張(命令ワード)
   public static int mmuReadWordSignOpword (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_OPWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_CODE;
       a = mmuTranslateReadSuperCode (a);
-      return (InstructionBreakPoint.IBP_ON ? InstructionBreakPoint.ibpOp1SuperMap : DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
+      d = (InstructionBreakPoint.IBP_ON ? InstructionBreakPoint.ibpOp1SuperMap : DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_OPWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_CODE;
       a = mmuTranslateReadUserCode (a);
-      return (InstructionBreakPoint.IBP_ON ? InstructionBreakPoint.ibpOp1UserMap : DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
+      d = (InstructionBreakPoint.IBP_ON ? InstructionBreakPoint.ibpOp1UserMap : DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadWordSignOpword(int,int)
 
   //d = mmuReadWordZeroOpword (a, supervisor)
   //  リードワードゼロ拡張(命令ワード)
   public static int mmuReadWordZeroOpword (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_OPWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_CODE;
       a = mmuTranslateReadSuperCode (a);
-      return (InstructionBreakPoint.IBP_ON ? InstructionBreakPoint.ibpOp1SuperMap : DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
+      d = (InstructionBreakPoint.IBP_ON ? InstructionBreakPoint.ibpOp1SuperMap : DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_OPWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_CODE;
       a = mmuTranslateReadUserCode (a);
-      return (InstructionBreakPoint.IBP_ON ? InstructionBreakPoint.ibpOp1UserMap : DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
+      d = (InstructionBreakPoint.IBP_ON ? InstructionBreakPoint.ibpOp1UserMap : DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadWordZeroOpword(int,int)
 
   //d = mmuReadLongData (a, supervisor)
   //  リードロング(データ)
   public static int mmuReadLongData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_LONG | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateReadSuperData (a);  //a+1,a+2,a+3が必要なので上書き不可
       if ((a & 3) == 0) {  //4の倍数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
       } else if ((a & 1) == 0) {  //4の倍数+2
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a2 = mmuTranslateReadSuperData (a + 2);  //偶数
-        return (d0 << 16 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
+        d = (d0 << 16 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateReadSuperData (a + 1);  //偶数
         int a3 = mmuTranslateReadSuperData (a + 3);  //偶数
-        return (d0 << 24 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a1) << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a3 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a3));
+        d = (d0 << 24 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a1) << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a3 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a3));
       }
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_LONG | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateReadUserData (a);  //a+1,a+2,a+3が必要なので上書き不可
       if ((a & 3) == 0) {  //4の倍数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
       } else if ((a & 1) == 0) {  //4の倍数+2
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a2 = mmuTranslateReadUserData (a + 2);  //偶数
-        return (d0 << 16 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
+        d = (d0 << 16 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateReadUserData (a + 1);  //偶数
         int a3 = mmuTranslateReadUserData (a + 3);  //偶数
-        return (d0 << 24 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a1) << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a3 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a3));
+        d = (d0 << 24 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a1) << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a3 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a3));
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadLongData(int,int)
 
   //d = mmuReadLongEven (a, supervisor)
   //  リードロング(偶数)
   public static int mmuReadLongEven (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_LONG | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateReadSuperData (a);  //a+2が必要なので上書き不可
       if ((a & 2) == 0) {  //4の倍数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
       } else {  //4の倍数+2
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a2 = mmuTranslateReadSuperData (a + 2);  //偶数
-        return (d0 << 16 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
+        d = (d0 << 16 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
       }
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_LONG | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateReadUserData (a);  //a+2が必要なので上書き不可
       if ((a & 2) == 0) {  //4の倍数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
       } else {  //4の倍数+2
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a2 = mmuTranslateReadUserData (a + 2);  //偶数
-        return (d0 << 16 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
+        d = (d0 << 16 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadLongEven(int,int)
 
   //d = mmuReadLongExword (a, supervisor)
   //  リードロング(拡張ワード)
   public static int mmuReadLongExword (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_LONG | M60_FSLW_TM_SUPER_CODE;
       int a0 = mmuTranslateReadSuperData (a);  //a+2が必要なので上書き不可
       if ((a & 2) == 0) {  //4の倍数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
       } else {  //4の倍数+2
         int a2 = mmuTranslateReadSuperData (a + 2);  //偶数
-        return ((DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0) << 16 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
+        d = ((DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0) << 16 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
       }
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_LONG | M60_FSLW_TM_USER_CODE;
       int a0 = mmuTranslateReadUserData (a);  //a+2が必要なので上書き不可
       if ((a & 2) == 0) {  //4の倍数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
       } else {  //4の倍数+2
         int a2 = mmuTranslateReadUserData (a + 2);  //偶数
-        return ((DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0) << 16 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
+        d = ((DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0) << 16 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadLongExword(int,int)
 
   //d = mmuReadLongFour (a, supervisor)
   //  リードロング(4の倍数)
   public static int mmuReadLongFour (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_LONG | M60_FSLW_TM_SUPER_DATA;
       a = mmuTranslateReadSuperData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRls (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRls (a);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_LONG | M60_FSLW_TM_USER_DATA;
       a = mmuTranslateReadUserData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRls (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRls (a);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadLongFour(int,int)
 
   //l = mmuReadQuadData (a, supervisor)
   //  リードクワッド(データ)
   public static long mmuReadQuadData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
     long d;
     if (supervisor != 0) {  //スーパーバイザモード
       final MemoryMappedDevice[] map = DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap;
@@ -23254,6 +25293,9 @@ public class MC68060 {
         d = d << 8 | (long) map[t >>> XEiJ.BUS_PAGE_BITS].mmdRbz (t);
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
     return d;
   }  //mmuReadQuadData(int,int)
 
@@ -23261,6 +25303,9 @@ public class MC68060 {
   //  リードクワッド(2番目)
   //  エクステンデッドとラインの2番目で使う
   public static long mmuReadQuadSecond (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
     long d;
     if (supervisor != 0) {  //スーパーバイザモード
       final MemoryMappedDevice[] map = DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap;
@@ -23343,6 +25388,9 @@ public class MC68060 {
         d = d << 8 | (long) map[t >>> XEiJ.BUS_PAGE_BITS].mmdRbz (t);
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
     return d;
   }  //mmuReadQuadSecond(int,int)
 
@@ -23350,35 +25398,43 @@ public class MC68060 {
   //  リードクワッド(拡張ワード)
   //  イミディエイトで使う
   public static long mmuReadQuadExword (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    long d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_QUAD | M60_FSLW_TM_SUPER_CODE;
       int a0 = mmuTranslateReadSuperData (a);  //a+2,a+4,a+6が必要なので上書き不可
       if ((a & 2) == 0) {  //4の倍数
         int a4 = mmuTranslateReadSuperData (a + 4);  //4の倍数
-        return ((long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0) << 32 |
-                (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a4 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a4) & 0x00000000ffffffffL);
+        d = ((long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0) << 32 |
+             (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a4 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a4) & 0x00000000ffffffffL);
       } else {  //4の倍数+2
         int a2 = mmuTranslateReadSuperData (a + 2);  //4の倍数
         int a6 = mmuTranslateReadSuperData (a + 6);  //4の倍数
-        return ((long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0) << 48 |
-                (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a2) << 16 & 0x0000ffffffff0000L |
-                (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a6 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a6));
+        d = ((long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0) << 48 |
+             (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a2) << 16 & 0x0000ffffffff0000L |
+             (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a6 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a6));
       }
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_EXWORD | M60_FSLW_RW_READ | M60_FSLW_SIZE_QUAD | M60_FSLW_TM_USER_CODE;
       int a0 = mmuTranslateReadUserData (a);  //a+2,a+4,a+6が必要なので上書き不可
       if ((a & 2) == 0) {  //4の倍数
         int a4 = mmuTranslateReadUserData (a + 4);  //4の倍数
-        return ((long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0) << 32 |
-                (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a4 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a4) & 0x00000000ffffffffL);
+        d = ((long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0) << 32 |
+             (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a4 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a4) & 0x00000000ffffffffL);
       } else {  //4の倍数+2
         int a2 = mmuTranslateReadUserData (a + 2);  //4の倍数
         int a6 = mmuTranslateReadUserData (a + 6);  //4の倍数
-        return ((long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0) << 48 |
-                (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a2) << 16 & 0x0000ffffffff0000L |
-                (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a6 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a6));
+        d = ((long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0) << 48 |
+             (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a2) << 16 & 0x0000ffffffff0000L |
+             (long) (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a6 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a6));
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuReadQuadExword(int,int)
 
   //--------------------------------------------------------------------------------
@@ -23389,207 +25445,279 @@ public class MC68060 {
   //d = mmuModifyByteSignData (a, supervisor)
   //  リードモディファイライトのリードバイト符号拡張(データ)
   public static byte mmuModifyByteSignData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    byte d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateWriteSuperData (a);
-      return (a ^ a0) == 1 ? -1 : (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
+      d = (a ^ a0) == 1 ? -1 : (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateWriteUserData (a);
-      return (a ^ a0) == 1 ? -1 : (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
+      d = (a ^ a0) == 1 ? -1 : (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuModifyByteSignData(int,int)
 
   //d = mmuModifyByteZeroData (a, supervisor)
   //  リードモディファイライトのリードバイトゼロ拡張(データ)
   public static int mmuModifyByteZeroData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateWriteSuperData (a);
-      return (a ^ a0) == 1 ? 255 : (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
+      d = (a ^ a0) == 1 ? 255 : (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateWriteUserData (a);
-      return (a ^ a0) == 1 ? 255 : (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
+      d = (a ^ a0) == 1 ? 255 : (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuModifyByteZeroData(int,int)
 
   //d = mmuModifyWordSignData (a, supervisor)
   //  リードモディファイライトのリードワード符号拡張(データ)
   public static int mmuModifyWordSignData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateWriteSuperData (a);  //a+1が必要なので上書き不可
       if ((a & 1) == 0) {  //偶数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateWriteSuperData (a + 1);  //偶数
-        return (d0 << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
+        d = (d0 << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
       }
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateWriteUserData (a);  //a+1が必要なので上書き不可
       if ((a & 1) == 0) {  //偶数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateWriteUserData (a + 1);  //偶数
-        return (d0 << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
+        d = (d0 << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuModifyWordSignData(int,int)
 
   //d = mmuModifyWordZeroData (a, supervisor)
   //  リードモディファイライトのリードワードゼロ拡張(データ)
   public static int mmuModifyWordZeroData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateWriteSuperData (a);  //a+1が必要なので上書き不可
       if ((a & 1) == 0) {  //偶数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a0);
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateWriteSuperData (a + 1);  //偶数
-        return (d0 << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
+        d = (d0 << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
       }
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateWriteUserData (a);  //a+1が必要なので上書き不可
       if ((a & 1) == 0) {  //偶数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a0);
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateWriteUserData (a + 1);  //偶数
-        return (d0 << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
+        d = (d0 << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a1));
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuModifyWordZeroData(int,int)
 
   //d = mmuModifyWordSignEven (a, supervisor)
   //  リードモディファイライトのリードワード符号拡張(偶数)
   public static int mmuModifyWordSignEven (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_DATA;
       a = mmuTranslateWriteSuperData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_DATA;
       a = mmuTranslateWriteUserData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRws (a);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuModifyWordSignEven(int,int)
 
   //d = mmuModifyWordZeroEven (a, supervisor)
   //  リードモディファイライトのリードワードゼロ拡張(偶数)
   public static int mmuModifyWordZeroEven (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_DATA;
       a = mmuTranslateWriteSuperData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_WORD | M60_FSLW_TM_USER_DATA;
       a = mmuTranslateWriteUserData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuModifyWordZeroEven(int,int)
 
   //d = mmuModifyLongData (a, supervisor)
   //  リードモディファイライトのリードロング(データ)
   public static int mmuModifyLongData (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_LONG | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateWriteSuperData (a);  //a+1,a+2,a+3が必要なので上書き不可
       if ((a & 3) == 0) {  //4の倍数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
       } else if ((a & 1) == 0) {  //4の倍数+2
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a2 = mmuTranslateWriteSuperData (a + 2);  //偶数
-        return (d0 << 16 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
+        d = (d0 << 16 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateWriteSuperData (a + 1);  //偶数
         int a3 = mmuTranslateWriteSuperData (a + 3);  //偶数
-        return (d0 << 24 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a1) << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a3 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a3));
+        d = (d0 << 24 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a1) << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a3 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a3));
       }
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_LONG | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateWriteUserData (a);  //a+1,a+2,a+3が必要なので上書き不可
       if ((a & 3) == 0) {  //4の倍数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
       } else if ((a & 1) == 0) {  //4の倍数+2
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a2 = mmuTranslateWriteUserData (a + 2);  //偶数
-        return (d0 << 16 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
+        d = (d0 << 16 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
       } else {  //奇数
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRbs (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a1 = mmuTranslateWriteUserData (a + 1);  //偶数
         int a3 = mmuTranslateWriteUserData (a + 3);  //偶数
-        return (d0 << 24 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a1) << 8 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a3 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a3));
+        d = (d0 << 24 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a1 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a1) << 8 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a3 >>> XEiJ.BUS_PAGE_BITS].mmdRbz (a3));
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuModifyLongData(int,int)
 
   //d = mmuModifyLongEven (a, supervisor)
   //  リードモディファイライトのリードロング(偶数)
   public static int mmuModifyLongEven (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_LONG | M60_FSLW_TM_SUPER_DATA;
       int a0 = mmuTranslateWriteSuperData (a);  //a+2が必要なので上書き不可
       if ((a & 2) == 0) {  //4の倍数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
       } else {  //4の倍数+2
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a2 = mmuTranslateWriteSuperData (a + 2);  //偶数
-        return (d0 << 16 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
+        d = (d0 << 16 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
       }
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_LONG | M60_FSLW_TM_USER_DATA;
       int a0 = mmuTranslateWriteUserData (a);  //a+2が必要なので上書き不可
       if ((a & 2) == 0) {  //4の倍数
-        return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
+        d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRls (a0);
       } else {  //4の倍数+2
         int d0 = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a0 >>> XEiJ.BUS_PAGE_BITS].mmdRws (a0);
         m60FSLW ^= M60_FSLW_IOMA_FIRST ^ M60_FSLW_IOMA_SECOND;
         int a2 = mmuTranslateWriteUserData (a + 2);  //偶数
-        return (d0 << 16 |
-                (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
+        d = (d0 << 16 |
+             (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a2 >>> XEiJ.BUS_PAGE_BITS].mmdRwz (a2));
       }
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuModifyLongEven(int,int)
 
   //d = mmuModifyLongFour (a, supervisor)
   //  リードモディファイライトのリードロング(4の倍数)
   public static int mmuModifyLongFour (int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    int d;
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_LONG | M60_FSLW_TM_SUPER_DATA;
       a = mmuTranslateWriteSuperData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRls (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRls (a);
     } else {  //ユーザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_MODIFY | M60_FSLW_SIZE_LONG | M60_FSLW_TM_USER_DATA;
       a = mmuTranslateWriteUserData (a);
-      return (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRls (a);
+      d = (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdRls (a);
     }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+    return d;
   }  //mmuModifyLongFour(int,int)
 
   //--------------------------------------------------------------------------------
@@ -23779,6 +25907,9 @@ public class MC68060 {
   //mmuWriteByteData (a, d, supervisor)
   //  ライトバイト符号拡張(データ)
   public static void mmuWriteByteData (int a, int d, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_WRITE | M60_FSLW_SIZE_BYTE | M60_FSLW_TM_SUPER_DATA;
       int t = mmuTranslateWriteSuperData (a);
@@ -23788,11 +25919,17 @@ public class MC68060 {
       int t = mmuTranslateWriteUserData (a);
       (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[t >>> XEiJ.BUS_PAGE_BITS].mmdWb (t, d);
     }
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //mmuWriteByteData(int,int,int)
 
   //mmuWriteWordData (a, d, supervisor)
   //  ライトワード符号拡張(データ)
   public static void mmuWriteWordData (int a, int d, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_WRITE | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_DATA;
       int t = mmuTranslateWriteSuperData (a);  //a+1が必要なので上書き不可
@@ -23816,11 +25953,17 @@ public class MC68060 {
         (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[t >>> XEiJ.BUS_PAGE_BITS].mmdWb (t, d);
       }
     }
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //mmuWriteWordData(int,int,int)
 
   //mmuWriteWordEven (a, d, supervisor)
   //  ライトワード符号拡張(偶数)
   public static void mmuWriteWordEven (int a, int d, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_WRITE | M60_FSLW_SIZE_WORD | M60_FSLW_TM_SUPER_DATA;
       a = mmuTranslateWriteSuperData (a);
@@ -23830,11 +25973,17 @@ public class MC68060 {
       a = mmuTranslateWriteUserData (a);
       (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdWw (a, d);
     }
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //mmuWriteWordEven(int,int,int)
 
   //mmuWriteLongData (a, d, supervisor)
   //  ライトロング(データ)
   public static void mmuWriteLongData (int a, int d, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_WRITE | M60_FSLW_SIZE_LONG | M60_FSLW_TM_SUPER_DATA;
       int t = mmuTranslateWriteSuperData (a);  //a+1,a+2,a+3が必要なので上書き不可
@@ -23872,11 +26021,17 @@ public class MC68060 {
         (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[t >>> XEiJ.BUS_PAGE_BITS].mmdWb (t, d);
       }
     }
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //mmuWriteLongData(int,int,int)
 
   //mmuWriteLongEven (a, d, supervisor)
   //  ライトロング(偶数)
   public static void mmuWriteLongEven (int a, int d, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_WRITE | M60_FSLW_SIZE_LONG | M60_FSLW_TM_SUPER_DATA;
       int t = mmuTranslateWriteSuperData (a);  //a+2が必要なので上書き不可
@@ -23900,11 +26055,17 @@ public class MC68060 {
         (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[t >>> XEiJ.BUS_PAGE_BITS].mmdWw (t, d);
       }
     }
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //mmuWriteLongEven(int,int,int)
 
   //mmuWriteLongFour (a, d, supervisor)
   //  ライトロング(4の倍数)
   public static void mmuWriteLongFour (int a, int d, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
     if (supervisor != 0) {  //スーパーバイザモード
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_WRITE | M60_FSLW_SIZE_LONG | M60_FSLW_TM_SUPER_DATA;
       a = mmuTranslateWriteSuperData (a);
@@ -23914,11 +26075,17 @@ public class MC68060 {
       a = mmuTranslateWriteUserData (a);
       (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdWl (a, d);
     }
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //mmuWriteLongFour(int,int,int)
 
   //mmuWriteQuadData (a, d, supervisor)
   //  ライトクワッド(データ)
   public static void mmuWriteQuadData (int a, long d, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
     if (supervisor != 0) {  //スーパーバイザモード
       final MemoryMappedDevice[] map = DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap;
       m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_WRITE | M60_FSLW_SIZE_QUAD | M60_FSLW_TM_SUPER_DATA;
@@ -24000,12 +26167,18 @@ public class MC68060 {
         map[t >>> XEiJ.BUS_PAGE_BITS].mmdWb (t, (int) d);
       }
     }
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //mmuWriteQuadData(int,long,int)
 
   //mmuWriteQuadSecond (a, d, supervisor)
   //  ライトクワッド(2番目)
   //  エクステンデッドとラインの2番目で使う
   public static void mmuWriteQuadSecond (int a, long d, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
     if (supervisor != 0) {  //スーパーバイザモード
       final MemoryMappedDevice[] map = DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap;
       m60FSLW = M60_FSLW_IOMA_SECOND | M60_FSLW_RW_WRITE | M60_FSLW_SIZE_QUAD | M60_FSLW_TM_SUPER_DATA;
@@ -24087,9 +26260,60 @@ public class MC68060 {
         map[t >>> XEiJ.BUS_PAGE_BITS].mmdWb (t, (int) d);
       }
     }
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //mmuWriteQuadSecond(int,int,int)
 
 
+
+  //--------------------------------------------------------------------------------
+  //ライン
+
+  //mmuReadLine (m, o, a, supervisor)
+  //  リードライン
+  public static void mmuReadLine (byte[] m, int o, int a, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    if (supervisor != 0) {  //スーパーバイザモード
+      m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_QUAD | M60_FSLW_TM_SUPER_DATA;
+      a = mmuTranslateReadSuperData (a);
+      (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdReadLine (m, o, a);
+    } else {  //ユーザモード
+      m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_READ | M60_FSLW_SIZE_QUAD | M60_FSLW_TM_USER_DATA;
+      a = mmuTranslateReadUserData (a);
+      (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdReadLine (m, o, a);
+    }
+    if (WPL_ON) {
+      wplReadTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+  }  //mmuReadLine
+
+  //mmuWriteLine (a, m, o, supervisor)
+  //  ライトライン
+  public static void mmuWriteLine (int a, byte[] m, int o, int supervisor) throws M68kException {
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    if (supervisor != 0) {  //スーパーバイザモード
+      m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_WRITE | M60_FSLW_SIZE_QUAD | M60_FSLW_TM_SUPER_DATA;
+      a = mmuTranslateWriteSuperData (a);
+      (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdWriteLine (a, m, o);
+    } else {  //ユーザモード
+      m60FSLW = M60_FSLW_IOMA_FIRST | M60_FSLW_RW_WRITE | M60_FSLW_SIZE_QUAD | M60_FSLW_TM_USER_DATA;
+      a = mmuTranslateWriteUserData (a);
+      (DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap)[a >>> XEiJ.BUS_PAGE_BITS].mmdWriteLine (a, m, o);
+    }
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
+  }  //mmuWriteLine
+
+
+
+  //--------------------------------------------------------------------------------
+  //バイト配列
 
   //mmuReadByteArray (address, array, offset, length, supervisor)
   //  リードバイト配列。先頭から読み出す
@@ -24103,25 +26327,30 @@ public class MC68060 {
         array[offset + index] = mmuReadByteSignData (address + index, supervisor);
       }
     } else {
+      if (WPL_ON) {
+        wplStartTime = XEiJ.mpuClockTime;
+      }
       //  変換後アドレスは0
       //  デバイスはnull
       //  while 残りが1バイト以上
       //    if ページの先頭
       //      デバイスはnull
-      //    if アドレスが4nかつ残りが4バイト以上
-      //      FSLWはリードロング
+      //    if アドレスが16nかつ残りが16バイト以上
+      //      if デバイスがnull
+      //        変換後アドレスを求める
+      //        デバイスを求める
+      //      リードライン
+      //    elif アドレスが4nかつ残りが4バイト以上
       //      if デバイスがnull
       //        変換後アドレスを求める
       //        デバイスを求める
       //      リードロング
       //    elif アドレスが2nかつ残りが2バイト以上
-      //      FSLWはリードワード
       //      if デバイスがnull
       //        変換後アドレスを求める
       //        デバイスを求める
       //      リードワード
       //    else
-      //      FSLWはリードバイト
       //      if デバイスがnull
       //        変換後アドレスを求める
       //        デバイスを求める
@@ -24133,15 +26362,26 @@ public class MC68060 {
         final MemoryMappedDevice[] map = DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap;
         int translated = 0;  //変換後アドレスは0
         MemoryMappedDevice device = null;  //デバイスはnull
+        //mmuTranslate*がM60_FSLW_TRANSPARENTを操作する場合があることに注意する
+        m60FSLW = (M60_FSLW_IOMA_FIRST |
+                   M60_FSLW_RW_READ |
+                   M60_FSLW_SIZE_QUAD |
+                   M60_FSLW_TM_SUPER_DATA);
         while (offset < length) {  //残りが1バイト以上
           if ((address & mask) == 0) {  //ページの先頭
             device = null;  //デバイスはnull
           }
-          if ((address & 3) == 0 && offset + 4 <= length) {  //アドレスが4nかつ残りが4バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_READ |
-                                     M60_FSLW_SIZE_LONG |
-                                     M60_FSLW_TM_SUPER_DATA);  //FSLWはリードロング
+          if ((address & 15) == 0 && offset + 16 <= length) {  //アドレスが16nかつ残りが16バイト以上
+            if (device == null) {  //デバイスがnull
+              translated = mmuTranslateReadSuperData (address);  //変換後アドレスを求める
+              device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
+            }
+            device.mmdReadLine (array, offset, translated);  //リードライン
+            address += 16;
+            translated += 16;
+            offset += 16;
+          } else if ((address & 3) == 0 && offset + 4 <= length) {  //アドレスが4nかつ残りが4バイト以上
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_LONG;  //FSLWをLONGにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateReadSuperData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24154,11 +26394,9 @@ public class MC68060 {
             address += 4;
             translated += 4;
             offset += 4;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_LONG;  //FSLWをQUADに戻す
           } else if ((address & 1) == 0 && offset + 2 <= length) {  //アドレスが2nかつ残りが2バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_READ |
-                                     M60_FSLW_SIZE_WORD |
-                                     M60_FSLW_TM_SUPER_DATA);  //FSLWはリードワード
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_WORD;  //FSLWをWORDにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateReadSuperData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24169,11 +26407,9 @@ public class MC68060 {
             address += 2;
             translated += 2;
             offset += 2;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_WORD;  //FSLWをQUADに戻す
           } else {
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_READ |
-                                     M60_FSLW_SIZE_BYTE |
-                                     M60_FSLW_TM_SUPER_DATA);  //FSLWはリードバイト
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_BYTE;  //FSLWをBYTEにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateReadSuperData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24182,21 +26418,33 @@ public class MC68060 {
             address++;
             translated++;
             offset++;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_BYTE;  //FSLWをQUADに戻す
           }
         }  //while
       } else {  //ユーザモード
         final MemoryMappedDevice[] map = DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap;
         int translated = 0;  //変換後アドレスは0
         MemoryMappedDevice device = null;  //デバイスはnull
+        //mmuTranslate*がM60_FSLW_TRANSPARENTを操作する場合があることに注意する
+        m60FSLW = (M60_FSLW_IOMA_FIRST |
+                   M60_FSLW_RW_READ |
+                   M60_FSLW_SIZE_QUAD |
+                   M60_FSLW_TM_USER_DATA);
         while (offset < length) {  //残りが1バイト以上
           if ((address & mask) == 0) {  //ページの先頭
             device = null;  //デバイスはnull
           }
-          if ((address & 3) == 0 && offset + 4 <= length) {  //アドレスが4nかつ残りが4バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_READ |
-                                     M60_FSLW_SIZE_LONG |
-                                     M60_FSLW_TM_USER_DATA);  //FSLWはリードロング
+          if ((address & 15) == 0 && offset + 16 <= length) {  //アドレスが16nかつ残りが16バイト以上
+            if (device == null) {  //デバイスがnull
+              translated = mmuTranslateReadUserData (address);  //変換後アドレスを求める
+              device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
+            }
+            device.mmdReadLine (array, offset, translated);  //リードライン
+            address += 16;
+            translated += 16;
+            offset += 16;
+          } else if ((address & 3) == 0 && offset + 4 <= length) {  //アドレスが4nかつ残りが4バイト以上
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_LONG;  //FSLWをLONGにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateReadUserData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24209,11 +26457,9 @@ public class MC68060 {
             address += 4;
             translated += 4;
             offset += 4;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_LONG;  //FSLWをQUADに戻す
           } else if ((address & 1) == 0 && offset + 2 <= length) {  //アドレスが2nかつ残りが2バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_READ |
-                                     M60_FSLW_SIZE_WORD |
-                                     M60_FSLW_TM_USER_DATA);  //FSLWはリードワード
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_WORD;  //FSLWをWORDにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateReadUserData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24224,11 +26470,9 @@ public class MC68060 {
             address += 2;
             translated += 2;
             offset += 2;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_WORD;  //FSLWをQUADに戻す
           } else {
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_READ |
-                                     M60_FSLW_SIZE_BYTE |
-                                     M60_FSLW_TM_USER_DATA);  //FSLWはリードバイト
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_BYTE;  //FSLWをBYTEにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateReadUserData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24237,8 +26481,12 @@ public class MC68060 {
             address++;
             translated++;
             offset++;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_BYTE;  //FSLWをQUADに戻す
           }
         }  //while
+      }
+      if (WPL_ON) {
+        wplReadTime += XEiJ.mpuClockTime - wplStartTime;
       }
     }
   }  //mmuReadByteArray
@@ -24255,25 +26503,30 @@ public class MC68060 {
         mmuWriteByteData (address + index, array[offset + index], supervisor);
       }
     } else {
+      if (WPL_ON) {
+        wplStartTime = XEiJ.mpuClockTime;
+      }
       //  変換後アドレスは0
       //  デバイスはnull
       //  while 残りが1バイト以上
       //    if ページの先頭
       //      デバイスはnull
-      //    if アドレスが4nかつ残りが4バイト以上
-      //      FSLWはライトロング
+      //    if アドレスが16nかつ残りが16バイト以上
+      //      if デバイスがnull
+      //        変換後アドレスを求める
+      //        デバイスを求める
+      //      ライトライン
+      //    elif アドレスが4nかつ残りが4バイト以上
       //      if デバイスがnull
       //        変換後アドレスを求める
       //        デバイスを求める
       //      ライトロング
       //    elif アドレスが2nかつ残りが2バイト以上
-      //      FSLWはライトワード
       //      if デバイスがnull
       //        変換後アドレスを求める
       //        デバイスを求める
       //      ライトワード
       //    else
-      //      FSLWはライトバイト
       //      if デバイスがnull
       //        変換後アドレスを求める
       //        デバイスを求める
@@ -24285,15 +26538,26 @@ public class MC68060 {
         final MemoryMappedDevice[] map = DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap;
         int translated = 0;  //変換後アドレスは0
         MemoryMappedDevice device = null;  //デバイスはnull
+        //mmuTranslate*がM60_FSLW_TRANSPARENTを操作する場合があることに注意する
+        m60FSLW = (M60_FSLW_IOMA_FIRST |
+                   M60_FSLW_RW_WRITE |
+                   M60_FSLW_SIZE_QUAD |
+                   M60_FSLW_TM_SUPER_DATA);
         while (offset < length) {  //残りが1バイト以上
           if ((address & mask) == 0) {  //ページの先頭
             device = null;  //デバイスはnull
           }
-          if ((address & 3) == 0 && offset + 4 <= length) {  //アドレスが4nかつ残りが4バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_LONG |
-                                     M60_FSLW_TM_SUPER_DATA);  //FSLWはライトロング
+          if ((address & 15) == 0 && offset + 16 <= length) {  //アドレスが16nかつ残りが16バイト以上
+            if (device == null) {  //デバイスがnull
+              translated = mmuTranslateWriteSuperData (address);  //変換後アドレスを求める
+              device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
+            }
+            device.mmdWriteLine (translated, array, offset);  //ライトライン
+            address += 16;
+            translated += 16;
+            offset += 16;
+          } else if ((address & 3) == 0 && offset + 4 <= length) {  //アドレスが4nかつ残りが4バイト以上
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_LONG;  //FSLWをLONGにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateWriteSuperData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24306,11 +26570,9 @@ public class MC68060 {
             address += 4;
             translated += 4;
             offset += 4;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_LONG;  //FSLWをQUADに戻す
           } else if ((address & 1) == 0 && offset + 2 <= length) {  //アドレスが2nかつ残りが2バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_WORD |
-                                     M60_FSLW_TM_SUPER_DATA);  //FSLWはライトワード
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_WORD;  //FSLWをWORDにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateWriteSuperData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24321,11 +26583,9 @@ public class MC68060 {
             address += 2;
             translated += 2;
             offset += 2;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_WORD;  //FSLWをQUADに戻す
           } else {
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_BYTE |
-                                     M60_FSLW_TM_SUPER_DATA);  //FSLWはライトバイト
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_BYTE;  //FSLWをBYTEにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateWriteSuperData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24334,21 +26594,33 @@ public class MC68060 {
             address++;
             translated++;
             offset++;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_BYTE;  //FSLWをQUADに戻す
           }
         }  //while
       } else {  //ユーザモード
         final MemoryMappedDevice[] map = DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap;
         int translated = 0;  //変換後アドレスは0
         MemoryMappedDevice device = null;  //デバイスはnull
+        //mmuTranslate*がM60_FSLW_TRANSPARENTを操作する場合があることに注意する
+        m60FSLW = (M60_FSLW_IOMA_FIRST |
+                   M60_FSLW_RW_WRITE |
+                   M60_FSLW_SIZE_QUAD |
+                   M60_FSLW_TM_USER_DATA);
         while (offset < length) {  //残りが1バイト以上
           if ((address & mask) == 0) {  //ページの先頭
             device = null;  //デバイスはnull
           }
-          if ((address & 3) == 0 && offset + 4 <= length) {  //アドレスが4nかつ残りが4バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_LONG |
-                                     M60_FSLW_TM_USER_DATA);  //FSLWはライトロング
+          if ((address & 15) == 0 && offset + 16 <= length) {  //アドレスが16nかつ残りが16バイト以上
+            if (device == null) {  //デバイスがnull
+              translated = mmuTranslateWriteUserData (address);  //変換後アドレスを求める
+              device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
+            }
+            device.mmdWriteLine (translated, array, offset);  //ライトライン
+            address += 16;
+            translated += 16;
+            offset += 16;
+          } else if ((address & 3) == 0 && offset + 4 <= length) {  //アドレスが4nかつ残りが4バイト以上
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_LONG;  //FSLWをLONGにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateWriteUserData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24361,11 +26633,9 @@ public class MC68060 {
             address += 4;
             translated += 4;
             offset += 4;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_LONG;  //FSLWをQUADに戻す
           } else if ((address & 1) == 0 && offset + 2 <= length) {  //アドレスが2nかつ残りが2バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_WORD |
-                                     M60_FSLW_TM_USER_DATA);  //FSLWはライトワード
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_WORD;  //FSLWをWORDにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateWriteUserData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24376,11 +26646,9 @@ public class MC68060 {
             address += 2;
             translated += 2;
             offset += 2;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_WORD;  //FSLWをQUADに戻す
           } else {
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_BYTE |
-                                     M60_FSLW_TM_USER_DATA);  //FSLWはライトバイト
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_BYTE;  //FSLWをBYTEにする
             if (device == null) {  //デバイスがnull
               translated = mmuTranslateWriteUserData (address);  //変換後アドレスを求める
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
@@ -24389,8 +26657,12 @@ public class MC68060 {
             address++;
             translated++;
             offset++;
+            m60FSLW ^= M60_FSLW_SIZE_QUAD ^ M60_FSLW_SIZE_BYTE;  //FSLWをQUADに戻す
           }
         }  //while
+      }
+      if (WPL_ON) {
+        wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
       }
     }
   }  //mmuWriteByteArray
@@ -24407,25 +26679,25 @@ public class MC68060 {
         mmuWriteByteData (address + index, array[offset + index], supervisor);
       }
     } else {
+      if (WPL_ON) {
+        wplStartTime = XEiJ.mpuClockTime;
+      }
       //  変換後アドレスは0
       //  デバイスはnull
       //  while 残りが1バイト以上
       //    if ページの先頭
       //      デバイスはnull
       //    if アドレスが4nかつ残りが4バイト以上
-      //      FSLWはライトロング
       //      if デバイスがnull
       //        変換後アドレスを求める
       //        デバイスを求める
       //      ライトロング
       //    elif アドレスが2nかつ残りが2バイト以上
-      //      FSLWはライトワード
       //      if デバイスがnull
       //        変換後アドレスを求める
       //        デバイスを求める
       //      ライトワード
       //    else
-      //      FSLWはライトバイト
       //      if デバイスがnull
       //        変換後アドレスを求める
       //        デバイスを求める
@@ -24439,15 +26711,16 @@ public class MC68060 {
         final MemoryMappedDevice[] map = DataBreakPoint.DBP_ON ? DataBreakPoint.dbpSuperMap : XEiJ.busSuperMap;
         int translated = 0;  //変換後アドレスは0
         MemoryMappedDevice device = null;  //デバイスはnull
+        //mmuTranslate*がM60_FSLW_TRANSPARENTを操作する場合があることに注意する
+        m60FSLW = (M60_FSLW_IOMA_FIRST |
+                   M60_FSLW_RW_WRITE |
+                   M60_FSLW_SIZE_LONG |
+                   M60_FSLW_TM_SUPER_DATA);
         while (length < offset) {  //残りが1バイト以上
           if ((address & mask) == 0) {  //ページの先頭
             device = null;  //デバイスはnull
           }
           if ((address & 3) == 0 && length <= offset - 4) {  //アドレスが4nかつ残りが4バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_LONG |
-                                     M60_FSLW_TM_SUPER_DATA);  //FSLWはライトロング
             address -= 4;
             translated -= 4;
             offset -= 4;
@@ -24461,10 +26734,7 @@ public class MC68060 {
                           (0xff & array[offset + 2]) << 8 |
                           (0xff & array[offset + 3]));  //ライトロング
           } else if ((address & 1) == 0 && length <= offset - 2) {  //アドレスが2nかつ残りが2バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_WORD |
-                                     M60_FSLW_TM_SUPER_DATA);  //FSLWはライトワード
+            m60FSLW ^= M60_FSLW_SIZE_LONG ^ M60_FSLW_SIZE_WORD;  //FSLWをWORDにする
             address -= 2;
             translated -= 2;
             offset -= 2;
@@ -24475,11 +26745,9 @@ public class MC68060 {
             device.mmdWw (translated,
                           array[offset] << 8 |
                           (0xff & array[offset + 1]));  //ライトワード
+            m60FSLW ^= M60_FSLW_SIZE_LONG ^ M60_FSLW_SIZE_WORD;  //FSLWをLONGに戻す
           } else {
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_BYTE |
-                                     M60_FSLW_TM_SUPER_DATA);  //FSLWはライトバイト
+            m60FSLW ^= M60_FSLW_SIZE_LONG ^ M60_FSLW_SIZE_BYTE;  //FSLWをBYTEにする
             address--;
             translated--;
             offset--;
@@ -24488,21 +26756,23 @@ public class MC68060 {
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
             }
             device.mmdWb (translated, array[offset]);  //ライトバイト
+            m60FSLW ^= M60_FSLW_SIZE_LONG ^ M60_FSLW_SIZE_BYTE;  //FSLWをLONGに戻す
           }
         }  //while
       } else {  //ユーザモード
         final MemoryMappedDevice[] map = DataBreakPoint.DBP_ON ? DataBreakPoint.dbpUserMap : XEiJ.busUserMap;
         int translated = 0;  //変換後アドレスは0
         MemoryMappedDevice device = null;  //デバイスはnull
+        //mmuTranslate*がM60_FSLW_TRANSPARENTを操作する場合があることに注意する
+        m60FSLW = (M60_FSLW_IOMA_FIRST |
+                   M60_FSLW_RW_WRITE |
+                   M60_FSLW_SIZE_LONG |
+                   M60_FSLW_TM_USER_DATA);
         while (length < offset) {  //残りが1バイト以上
           if ((address & mask) == 0) {  //ページの先頭
             device = null;  //デバイスはnull
           }
           if ((address & 3) == 0 && length <= offset - 4) {  //アドレスが4nかつ残りが4バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_LONG |
-                                     M60_FSLW_TM_USER_DATA);  //FSLWはライトロング
             address -= 4;
             translated -= 4;
             offset -= 4;
@@ -24516,10 +26786,7 @@ public class MC68060 {
                           (0xff & array[offset + 2]) << 8 |
                           (0xff & array[offset + 3]));  //ライトロング
           } else if ((address & 1) == 0 && length <= offset - 2) {  //アドレスが2nかつ残りが2バイト以上
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_WORD |
-                                     M60_FSLW_TM_USER_DATA);  //FSLWはライトワード
+            m60FSLW ^= M60_FSLW_SIZE_LONG ^ M60_FSLW_SIZE_WORD;  //FSLWをWORDにする
             address -= 2;
             translated -= 2;
             offset -= 2;
@@ -24530,11 +26797,9 @@ public class MC68060 {
             device.mmdWw (translated,
                           array[offset] << 8 |
                           (0xff & array[offset + 1]));  //ライトワード
+            m60FSLW ^= M60_FSLW_SIZE_LONG ^ M60_FSLW_SIZE_WORD;  //FSLWをLONGに戻す
           } else {
-            m60FSLW = (M60_FSLW_IOMA_FIRST |
-                                     M60_FSLW_RW_WRITE |
-                                     M60_FSLW_SIZE_BYTE |
-                                     M60_FSLW_TM_USER_DATA);  //FSLWはライトバイト
+            m60FSLW ^= M60_FSLW_SIZE_LONG ^ M60_FSLW_SIZE_BYTE;  //FSLWをBYTEにする
             address--;
             translated--;
             offset--;
@@ -24543,8 +26808,12 @@ public class MC68060 {
               device = map[translated >>> XEiJ.BUS_PAGE_BITS];  //デバイスを求める
             }
             device.mmdWb (translated, array[offset]);  //ライトバイト
+            m60FSLW ^= M60_FSLW_SIZE_LONG ^ M60_FSLW_SIZE_BYTE;  //FSLWをLONGに戻す
           }
         }  //while
+      }
+      if (WPL_ON) {
+        wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
       }
     }
   }  //mmuWriteByteArrayDecrement
@@ -24590,7 +26859,7 @@ public class MC68060 {
     int head = (logicalPage * MMU_HASH_COEFF >>> -MMU_HASH_BITS) * (4 * MMU_CACHE_WAYS);  //先頭のエントリ
     if (mmuUserDataCache[head] == logicalPage) {  //リード用の論理ページアドレスと一致した
       if (CAT_ON) {
-        catCM = (mmuUserDataCache[head + 3] >> 5) & 3;  //キャッシュモード
+        catCM = (mmuUserDataCache[head + 3] & CAT_CM_MASK);  //キャッシュモード
       }
       return mmuUserDataCache[head + 2] | (a & mmuPageOffsetMask);  //物理ページアドレスとページオフセットを連結する
     }
@@ -24629,7 +26898,7 @@ public class MC68060 {
     int head = (logicalPage * MMU_HASH_COEFF >>> -MMU_HASH_BITS) * (4 * MMU_CACHE_WAYS);  //先頭のエントリ
     if (mmuUserCodeCache[head] == logicalPage) {  //リード用の論理ページアドレスと一致した
       if (CAT_ON) {
-        catCM = (mmuUserCodeCache[head + 3] >> 5) & 3;  //キャッシュモード
+        catCM = (mmuUserCodeCache[head + 3] & CAT_CM_MASK);  //キャッシュモード
       }
       return mmuUserCodeCache[head + 2] | (a & mmuPageOffsetMask);  //物理ページアドレスとページオフセットを連結する
     }
@@ -24668,7 +26937,7 @@ public class MC68060 {
     int head = (logicalPage * MMU_HASH_COEFF >>> -MMU_HASH_BITS) * (4 * MMU_CACHE_WAYS);  //先頭のエントリ
     if (mmuSuperDataCache[head] == logicalPage) {  //リード用の論理ページアドレスと一致した
       if (CAT_ON) {
-        catCM = (mmuSuperDataCache[head + 3] >> 5) & 3;  //キャッシュモード
+        catCM = (mmuSuperDataCache[head + 3] & CAT_CM_MASK);  //キャッシュモード
       }
       return mmuSuperDataCache[head + 2] | (a & mmuPageOffsetMask);  //物理ページアドレスとページオフセットを連結する
     }
@@ -24707,7 +26976,7 @@ public class MC68060 {
     int head = (logicalPage * MMU_HASH_COEFF >>> -MMU_HASH_BITS) * (4 * MMU_CACHE_WAYS);  //先頭のエントリ
     if (mmuSuperCodeCache[head] == logicalPage) {  //リード用の論理ページアドレスと一致した
       if (CAT_ON) {
-        catCM = (mmuSuperCodeCache[head + 3] >> 5) & 3;  //キャッシュモード
+        catCM = (mmuSuperCodeCache[head + 3] & CAT_CM_MASK);  //キャッシュモード
       }
       return mmuSuperCodeCache[head + 2] | (a & mmuPageOffsetMask);  //物理ページアドレスとページオフセットを連結する
     }
@@ -24746,7 +27015,7 @@ public class MC68060 {
     int head = (logicalPage * MMU_HASH_COEFF >>> -MMU_HASH_BITS) * (4 * MMU_CACHE_WAYS);  //先頭のエントリ
     if (mmuUserDataCache[head + 1] == logicalPage) {  //ライト用の論理ページアドレスと一致した
       if (CAT_ON) {
-        catCM = (mmuUserDataCache[head + 3] >> 5) & 3;  //キャッシュモード
+        catCM = (mmuUserDataCache[head + 3] & CAT_CM_MASK);  //キャッシュモード
       }
       return mmuUserDataCache[head + 2] | (a & mmuPageOffsetMask);  //物理ページアドレスとページオフセットを連結する
     }
@@ -24785,7 +27054,7 @@ public class MC68060 {
     int head = (logicalPage * MMU_HASH_COEFF >>> -MMU_HASH_BITS) * (4 * MMU_CACHE_WAYS);  //先頭のエントリ
     if (mmuUserCodeCache[head + 1] == logicalPage) {  //ライト用の論理ページアドレスと一致した
       if (CAT_ON) {
-        catCM = (mmuUserCodeCache[head + 3] >> 5) & 3;  //キャッシュモード
+        catCM = (mmuUserCodeCache[head + 3] & CAT_CM_MASK);  //キャッシュモード
       }
       return mmuUserCodeCache[head + 2] | (a & mmuPageOffsetMask);  //物理ページアドレスとページオフセットを連結する
     }
@@ -24824,7 +27093,7 @@ public class MC68060 {
     int head = (logicalPage * MMU_HASH_COEFF >>> -MMU_HASH_BITS) * (4 * MMU_CACHE_WAYS);  //先頭のエントリ
     if (mmuSuperDataCache[head + 1] == logicalPage) {  //ライト用の論理ページアドレスと一致した
       if (CAT_ON) {
-        catCM = (mmuSuperDataCache[head + 3] >> 5) & 3;  //キャッシュモード
+        catCM = (mmuSuperDataCache[head + 3] & CAT_CM_MASK);  //キャッシュモード
       }
       return mmuSuperDataCache[head + 2] | (a & mmuPageOffsetMask);  //物理ページアドレスとページオフセットを連結する
     }
@@ -24863,7 +27132,7 @@ public class MC68060 {
     int head = (logicalPage * MMU_HASH_COEFF >>> -MMU_HASH_BITS) * (4 * MMU_CACHE_WAYS);  //先頭のエントリ
     if (mmuSuperCodeCache[head + 1] == logicalPage) {  //ライト用の論理ページアドレスと一致した
       if (CAT_ON) {
-        catCM = (mmuSuperCodeCache[head + 3] >> 5) & 3;  //キャッシュモード
+        catCM = (mmuSuperCodeCache[head + 3] & CAT_CM_MASK);  //キャッシュモード
       }
       return mmuSuperCodeCache[head + 2] | (a & mmuPageOffsetMask);  //物理ページアドレスとページオフセットを連結する
     }
@@ -24929,6 +27198,9 @@ public class MC68060 {
         if (MMU_DEBUG_TRANSLATION) {
           System.out.printf (" write protected by transparent translation\n", a);
         }
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
+        }
         m60FSLW |= M60_FSLW_WRITE_PROTECT;
         M68kException.m6eNumber = M68kException.M6E_ACCESS_FAULT;
         //m60Address = a;
@@ -24942,6 +27214,7 @@ public class MC68060 {
         System.out.printf ("=0x%08x (transparent translation)\n", pa);
       }
     } else if (mmuEnabled) {  //透過変換なし、アドレス変換あり
+      m60FSLW &= ~M60_FSLW_TRANSPARENT;
       //テーブルサーチ
       //  スーパーバイザプロテクトまたはライトプロテクトで停止したときデスクリプタの使用済みフラグはセットされない
       //  リードモディファイライトはライトでアロケートするのでリードする前にライトプロテクトに引っかかる
@@ -24959,6 +27232,9 @@ public class MC68060 {
         if (MMU_DEBUG_TRANSLATION) {
           System.out.printf (" invalid root descriptor 0x%08x at 0x%08x\n", rootDescriptor, rootDescriptorAddress);
         }
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
+        }
         m60FSLW ^= M60_FSLW_TABLE_SEARCH ^ M60_FSLW_ROOT_DESCRIPTOR;
         M68kException.m6eNumber = M68kException.M6E_ACCESS_FAULT;
         //m60Address = a;
@@ -24968,6 +27244,9 @@ public class MC68060 {
           (rootDescriptor & MMU_DESCRIPTOR_WRITE_PROTECTED) != 0) {  //ライトプロテクトされているとき
         if (MMU_DEBUG_TRANSLATION) {
           System.out.printf (" write protected by root descriptor 0x%08x at 0x%08x\n", rootDescriptor, rootDescriptorAddress);
+        }
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
         }
         m60FSLW ^= M60_FSLW_TABLE_SEARCH ^ M60_FSLW_WRITE_PROTECT;
         M68kException.m6eNumber = M68kException.M6E_ACCESS_FAULT;
@@ -24986,6 +27265,9 @@ public class MC68060 {
         if (MMU_DEBUG_TRANSLATION) {
           System.out.printf (" invalid pointer descriptor 0x%08x at 0x%08x\n", pointerDescriptor, pointerDescriptorAddress);
         }
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
+        }
         m60FSLW ^= M60_FSLW_TABLE_SEARCH ^ M60_FSLW_POINTER_DESCRIPTOR;
         M68kException.m6eNumber = M68kException.M6E_ACCESS_FAULT;
         //m60Address = a;
@@ -24995,6 +27277,9 @@ public class MC68060 {
           (pointerDescriptor & MMU_DESCRIPTOR_WRITE_PROTECTED) != 0) {  //ライトプロテクトされているとき
         if (MMU_DEBUG_TRANSLATION) {
           System.out.printf (" write protected by pointer descriptor 0x%08x at 0x%08x\n", pointerDescriptor, pointerDescriptorAddress);
+        }
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
         }
         m60FSLW ^= M60_FSLW_TABLE_SEARCH ^ M60_FSLW_WRITE_PROTECT;
         M68kException.m6eNumber = M68kException.M6E_ACCESS_FAULT;
@@ -25013,6 +27298,9 @@ public class MC68060 {
         if (MMU_DEBUG_TRANSLATION) {
           System.out.printf (" invalid page descriptor 0x%08x at 0x%08x\n", pageDescriptor, pageDescriptorAddress);
         }
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
+        }
         m60FSLW ^= M60_FSLW_TABLE_SEARCH ^ M60_FSLW_PAGE_FAULT;
         M68kException.m6eNumber = M68kException.M6E_ACCESS_FAULT;
         //m60Address = a;
@@ -25026,6 +27314,9 @@ public class MC68060 {
           if (MMU_DEBUG_TRANSLATION) {
             System.out.printf (" invalid page descriptor 0x%08x at 0x%08x\n", pageDescriptor, pageDescriptorAddress);
           }
+          if (SSD_ON) {
+            ssdClass = SSD_ONLY;
+          }
           m60FSLW ^= M60_FSLW_TABLE_SEARCH ^ M60_FSLW_PAGE_FAULT;
           M68kException.m6eNumber = M68kException.M6E_ACCESS_FAULT;
           //m60Address = a;
@@ -25034,6 +27325,9 @@ public class MC68060 {
         if ((pageDescriptor & MMU_DESCRIPTOR_PDT) == MMU_DESCRIPTOR_TYPE_INDIRECT) {  //デスクリプタが二重間接のとき
           if (MMU_DEBUG_TRANSLATION) {
             System.out.printf (" indirect page descriptor 0x%08x at 0x%08x\n", pageDescriptor, pageDescriptorAddress);
+          }
+          if (SSD_ON) {
+            ssdClass = SSD_ONLY;
           }
           m60FSLW ^= M60_FSLW_TABLE_SEARCH ^ M60_FSLW_INDIRECT_LEVEL;
           M68kException.m6eNumber = M68kException.M6E_ACCESS_FAULT;
@@ -25046,6 +27340,9 @@ public class MC68060 {
         if (MMU_DEBUG_TRANSLATION) {
           System.out.printf (" supervisor protected by page descriptor 0x%08x at 0x%08x\n", pageDescriptor, pageDescriptorAddress);
         }
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
+        }
         m60FSLW ^= M60_FSLW_TABLE_SEARCH ^ M60_FSLW_SUPERVISOR_PROTECT;
         M68kException.m6eNumber = M68kException.M6E_ACCESS_FAULT;
         //m60Address = a;
@@ -25055,6 +27352,9 @@ public class MC68060 {
           (pageDescriptor & MMU_DESCRIPTOR_WRITE_PROTECTED) != 0) {  //ライトプロテクトされているとき
         if (MMU_DEBUG_TRANSLATION) {
           System.out.printf (" write protected by page descriptor 0x%08x at 0x%08x\n", pageDescriptor, pageDescriptorAddress);
+        }
+        if (SSD_ON) {
+          ssdClass = SSD_ONLY;
         }
         m60FSLW ^= M60_FSLW_TABLE_SEARCH ^ M60_FSLW_WRITE_PROTECT;
         M68kException.m6eNumber = M68kException.M6E_ACCESS_FAULT;
@@ -25151,7 +27451,7 @@ public class MC68060 {
       }
     }
     if (CAT_ON) {
-      catCM = (flag >> 5) & 3;  //キャッシュモード
+      catCM = (flag & CAT_CM_MASK);  //キャッシュモード
     }
     return pa;
   }  //mmuTranslateCommon(int,boolean,boolean,boolean)
@@ -25462,32 +27762,57 @@ public class MC68060 {
   //    その他
   //      リード、ライトともにロング時間を加算する
 
+  //設定
   public static final boolean CAT_ON = true;
+  public static final int CAT_BITS = 9;  //entry。本来は512-entry
+  public static final int CAT_SIZE = 1 << CAT_BITS;
+  public static final int CAT_WAYS = 4;  //way。1または4。本来は4
+
+  //転送モード
+  private static final int CAT_TM_SHIFT = 16;
+  private static final int CAT_TM_MASK = 7;
+  private static final int CAT_TM_DATA = (0x80000000 >>> 1) | (0x80000000 >>> 5);
+  private static final int CAT_TM_CODE = (0x80000000 >>> 2) | (0x80000000 >>> 6);
 
   //キャッシュの配列
-  //  bit31-11  アドレス
-  //      bit1  有効
-  //      bit0  ダーティ(データのみ)
-  private static final int[] catData = new int[4 * 128];  //データ
-  private static final int[] catInst = new int[4 * 128];  //命令
-  private static int catLine = 0;  //ラウンドロビンで使うライン
-
-  //ウェイト時間
-  //  mpuSetWaitが設定する
-  public static long catMainLongTime = 0;  //メインメモリとROM、ロング
-  public static long catMainLineTime = 0;  //メインメモリとROM、ライン
-  public static long catHighLongTime = 0;  //ハイメモリ、ロング
-  public static long catHighLineTime = 0;  //ハイメモリ、ライン
+  //  1-wayのときaのbit(BITS+3)-4を1組ずつ、4-wayのときaのbit(BITS+1)-4を4組ずつ
+  //  [0]  a&-16。+2=ダーティ。1=無効
+  private static final int[] catData = new int[CAT_SIZE];  //データ
+  private static final int[] catCode = new int[CAT_SIZE];  //命令
+  private static int catRoundRobin;
 
   //キャッシュモード
-  public static int catCM;  //キャッシュモード
+  public static final int CAT_WRITETHROUGH = 0 << 5;  //ライトスルー
+  public static final int CAT_COPYBACK     = 1 << 5;  //コピーバック
+  public static final int CAT_PRECISE      = 2 << 5;  //プリサイズ
+  public static final int CAT_IMPRECISE    = 3 << 5;  //インプリサイズ
+  public static final int CAT_CM_MASK      = 3 << 5;
+  public static int catCM;  //アドレス変換で決定したキャッシュモード
+
+  //バウンダリ
+  //  キャッシュがヒットしたときラインを跨いでいたら1サイクル追加する
+  public static final boolean CAT_BOUNDARY_PENALTY = false;
+  public static int catBoundaryData;
+  public static int catBoundaryCode;
+
+  //ウェイト時間
+  //  XEiJ.mpuSetWaitが設定する
+  public static long catMainLongTime;  //メインメモリとROM、ロング
+  public static long catMainLineTime;  //メインメモリとROM、ライン
+  public static long catHighLongTime;  //ハイメモリ、ロング
+  public static long catHighLineTime;  //ハイメモリ、ライン
 
   //catReset ()
   //  リセット
   public static void catReset () {
-    Arrays.fill (catData, 0);  //無効
-    Arrays.fill (catInst, 0);  //無効
-    catLine = 0;
+    Arrays.fill (catData, 1);  //無効
+    Arrays.fill (catCode, 1);  //無効
+    catRoundRobin = 0;
+    catCM = CAT_WRITETHROUGH;
+    if (CAT_BOUNDARY_PENALTY) {
+      catBoundaryData = 1;
+      catBoundaryCode = 1;
+    }
   }  //catReset
 
   //catReadMainROM (a)
@@ -25496,60 +27821,117 @@ public class MC68060 {
     if (!XEiJ.busWaitCycles) {  //ウェイトサイクルなし
       return;
     }
-    int tm = m60FSLW & M60_FSLW_TRANSFER_MODIFIER;
-    if (tm == M60_FSLW_TM_USER_DATA ||
-        tm == M60_FSLW_TM_SUPER_DATA) {  //データ
+    a &= -16;
+    int i;
+    int tm = (m60FSLW >> CAT_TM_SHIFT) & CAT_TM_MASK;
+    if ((CAT_TM_DATA << tm) < 0) {  //データ
       if (0 <= XEiJ.mpuCACR ||  //データキャッシュ禁止
-          2 <= catCM) {  //プリサイズまたはインプリサイズ
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
         XEiJ.mpuClockTime += catMainLongTime;
         return;
       }
-      int t = (a & -0x800) | 2;  //タグ、有効
-      int i = (a & 0x7f0) >>> 2;  //4*(0～127)
-      if ((catData[i    ] & -2) == t ||
-          (catData[i + 1] & -2) == t ||
-          (catData[i + 2] & -2) == t ||
-          (catData[i + 3] & -2) == t) {  //ヒット
-        return;
-      }
-      for (int l = 0; l < 4; l++) {
-        if ((catData[i + l] & 2) == 0) {  //無効
-          catData[i + l] = t;  //アロケート
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if ((catData[i] & ~2) == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        if (catData[i] == 1) {  //無効
+          catData[i] = a;  //アロケート、クリーン
           XEiJ.mpuClockTime += catMainLineTime;  //充填
           return;
         }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        if ((catData[i] & ~2) == a ||
+            (catData[i + 1] & ~2) == a ||
+            (catData[i + 2] & ~2) == a ||
+            (catData[i + 3] & ~2) == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        int j = (catData[i] == 1 ? i :
+                 catData[i + 1] == 1 ? i + 1 :
+                 catData[i + 2] == 1 ? i + 2 :
+                 catData[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catData[j] = a;  //アロケート、クリーン
+          XEiJ.mpuClockTime += catMainLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
       }
-      if ((catData[i + catLine] & 1) != 0) {  //ダーティ
-        XEiJ.mpuClockTime += catMainLineTime;  //排出
+      if ((catData[i] & 2) != 0) {  //ダーティ
+        if (WPL_PUSH_BUFFER) {
+          XEiJ.mpuClockTime += wplPushRemaining;
+          wplPushRemaining = catMainLineTime;  //排出
+        } else {
+          XEiJ.mpuClockTime += catMainLineTime;  //排出
+        }
       }
-      catData[i + catLine] = t;  //アロケート
+      catData[i] = a;  //アロケート、クリーン
       XEiJ.mpuClockTime += catMainLineTime;  //充填
-      catLine = (catLine + 1) & 3;  //ラウンドロビン
-    } else if (tm == M60_FSLW_TM_USER_CODE ||
-               tm == M60_FSLW_TM_SUPER_CODE) {  //命令
+    } else if ((CAT_TM_CODE << tm) < 0) {  //命令
       if (0 <= (short) XEiJ.mpuCACR ||  //命令キャッシュ禁止
-          2 <= catCM) {  //プリサイズまたはインプリサイズ
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
         XEiJ.mpuClockTime += catMainLongTime;
         return;
       }
-      int t = (a & -0x800) | 2;  //タグ、有効
-      int i = (a & 0x7f0) >>> 2;  //4*(0～127)
-      if ((catInst[i    ] & -2) == t ||
-          (catInst[i + 1] & -2) == t ||
-          (catInst[i + 2] & -2) == t ||
-          (catInst[i + 3] & -2) == t) {  //ヒット
-        return;
-      }
-      for (int l = 0; l < 4; l++) {
-        if ((catInst[i + l] & 2) == 0) {  //無効
-          catInst[i + l] = t;  //アロケート
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if (catCode[i] == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryCode != a) {
+              catBoundaryCode = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        if (catCode[i] == 1) {  //無効
+          catCode[i] = a;  //アロケート
           XEiJ.mpuClockTime += catMainLineTime;  //充填
           return;
         }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        if (catCode[i] == a ||
+            catCode[i + 1] == a ||
+            catCode[i + 2] == a ||
+            catCode[i + 3] == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryCode != a) {
+              catBoundaryCode = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        int j = (catCode[i] == 1 ? i :
+                 catCode[i + 1] == 1 ? i + 1 :
+                 catCode[i + 2] == 1 ? i + 2 :
+                 catCode[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catCode[j] = a;  //アロケート
+          XEiJ.mpuClockTime += catMainLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
       }
-      catInst[i + catLine] = t;  //アロケート
+      catCode[i] = a;  //アロケート
       XEiJ.mpuClockTime += catMainLineTime;  //充填
-      catLine = (catLine + 1) & 3;  //ラウンドロビン
     } else {  //データでも命令でもない
       XEiJ.mpuClockTime += catMainLongTime;
     }
@@ -25561,60 +27943,117 @@ public class MC68060 {
     if (!XEiJ.busWaitCycles) {  //ウェイトサイクルなし
       return;
     }
-    int tm = m60FSLW & M60_FSLW_TRANSFER_MODIFIER;
-    if (tm == M60_FSLW_TM_USER_DATA ||
-        tm == M60_FSLW_TM_SUPER_DATA) {  //データ
+    a &= -16;
+    int i;
+    int tm = (m60FSLW >> CAT_TM_SHIFT) & CAT_TM_MASK;
+    if ((CAT_TM_DATA << tm) < 0) {  //データ
       if (0 <= XEiJ.mpuCACR ||  //データキャッシュ禁止
-          2 <= catCM) {  //プリサイズまたはインプリサイズ
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
         XEiJ.mpuClockTime += catHighLongTime;
         return;
       }
-      int t = (a & -0x800) | 2;  //タグ、有効
-      int i = (a & 0x7f0) >>> 2;  //4*(0～127)
-      if ((catData[i    ] & -2) == t ||
-          (catData[i + 1] & -2) == t ||
-          (catData[i + 2] & -2) == t ||
-          (catData[i + 3] & -2) == t) {  //ヒット
-        return;
-      }
-      for (int l = 0; l < 4; l++) {
-        if ((catData[i + l] & 2) == 0) {  //無効
-          catData[i + l] = t;  //アロケート
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if ((catData[i] & ~2) == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        if (catData[i] == 1) {  //無効
+          catData[i] = a;  //アロケート、クリーン
           XEiJ.mpuClockTime += catHighLineTime;  //充填
           return;
         }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        if ((catData[i] & ~2) == a ||
+            (catData[i + 1] & ~2) == a ||
+            (catData[i + 2] & ~2) == a ||
+            (catData[i + 3] & ~2) == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        int j = (catData[i] == 1 ? i :
+                 catData[i + 1] == 1 ? i + 1 :
+                 catData[i + 2] == 1 ? i + 2 :
+                 catData[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catData[j] = a;  //アロケート、クリーン
+          XEiJ.mpuClockTime += catHighLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
       }
-      if ((catData[i + catLine] & 1) != 0) {  //ダーティ
-        XEiJ.mpuClockTime += catHighLineTime;  //排出
+      if ((catData[i] & 2) != 0) {  //ダーティ
+        if (WPL_PUSH_BUFFER) {
+          XEiJ.mpuClockTime += wplPushRemaining;
+          wplPushRemaining = catHighLineTime;  //排出
+        } else {
+          XEiJ.mpuClockTime += catHighLineTime;  //排出
+        }
       }
-      catData[i + catLine] = t;  //アロケート
+      catData[i] = a;  //アロケート、クリーン
       XEiJ.mpuClockTime += catHighLineTime;  //充填
-      catLine = (catLine + 1) & 3;  //ラウンドロビン
-    } else if (tm == M60_FSLW_TM_USER_CODE ||
-               tm == M60_FSLW_TM_SUPER_CODE) {  //命令
+    } else if ((CAT_TM_CODE << tm) < 0) {  //命令
       if (0 <= (short) XEiJ.mpuCACR ||  //命令キャッシュ禁止
-          2 <= catCM) {  //プリサイズまたはインプリサイズ
-        XEiJ.mpuClockTime += catHighLineTime;
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
+        XEiJ.mpuClockTime += catHighLongTime;
         return;
       }
-      int t = (a & -0x800) | 2;  //タグ、有効
-      int i = (a & 0x7f0) >>> 2;  //4*(0～127)
-      if ((catInst[i    ] & -2) == t ||
-          (catInst[i + 1] & -2) == t ||
-          (catInst[i + 2] & -2) == t ||
-          (catInst[i + 3] & -2) == t) {  //ヒット
-        return;
-      }
-      for (int l = 0; l < 4; l++) {
-        if ((catInst[i + l] & 2) == 0) {  //無効
-          catInst[i + l] = t;  //アロケート
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if (catCode[i] == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryCode != a) {
+              catBoundaryCode = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        if (catCode[i] == 1) {  //無効
+          catCode[i] = a;  //アロケート
           XEiJ.mpuClockTime += catHighLineTime;  //充填
           return;
         }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        if (catCode[i] == a ||
+            catCode[i + 1] == a ||
+            catCode[i + 2] == a ||
+            catCode[i + 3] == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryCode != a) {
+              catBoundaryCode = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        int j = (catCode[i] == 1 ? i :
+                 catCode[i + 1] == 1 ? i + 1 :
+                 catCode[i + 2] == 1 ? i + 2 :
+                 catCode[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catCode[j] = a;  //アロケート
+          XEiJ.mpuClockTime += catHighLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
       }
-      catInst[i + catLine] = t;  //アロケート
+      catCode[i] = a;  //アロケート
       XEiJ.mpuClockTime += catHighLineTime;  //充填
-      catLine = (catLine + 1) & 3;  //ラウンドロビン
     } else {  //データでも命令でもない
       XEiJ.mpuClockTime += catHighLongTime;
     }
@@ -25626,38 +28065,74 @@ public class MC68060 {
     if (!XEiJ.busWaitCycles) {  //ウェイトサイクルなし
       return;
     }
-    int tm = m60FSLW & M60_FSLW_TRANSFER_MODIFIER;
-    if (tm == M60_FSLW_TM_USER_DATA ||
-        tm == M60_FSLW_TM_SUPER_DATA) {  //データ
+    a &= -16;
+    int i;
+    int tm = (m60FSLW >> CAT_TM_SHIFT) & CAT_TM_MASK;
+    if ((CAT_TM_DATA << tm) < 0) {  //データ
       if (0 <= XEiJ.mpuCACR ||  //データキャッシュ禁止
-          2 <= catCM) {  //プリサイズまたはインプリサイズ
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
         XEiJ.mpuClockTime += catMainLongTime;
         return;
       }
-      if (catCM == 2) {  //ライトスルー
+      if (catCM == CAT_WRITETHROUGH) {  //ライトスルー
         XEiJ.mpuClockTime += catMainLongTime;
       }
-      int t = (a & -0x800) | 2;  //タグ、有効
-      int i = (a & 0x7f0) >>> 2;  //4*(0～127)
-      for (int l = 0; l < 4; l++) {
-        if ((catData[i + l] & -2) == t) {  //ヒット
-          catData[i + l] |= 1;  //ダーティ
+      int d = a | (catCM == CAT_COPYBACK ? 2 : 0);
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if ((catData[i] & ~2) == a) {  //ヒット
+          catData[i] = d;  //ダーティ
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
           return;
         }
-      }
-      for (int l = 0; l < 4; l++) {
-        if ((catData[i + l] & 2) == 0) {  //無効
-          catData[i + l] = t | 1;  //アロケート、ダーティ
+        if (catData[i] == 1) {  //無効
+          catData[i] = d;  //アロケート、ダーティ
           XEiJ.mpuClockTime += catMainLineTime;  //充填
           return;
         }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        int j = ((catData[i] & ~2) == a ? i :
+                 (catData[i + 1] & ~2) == a ? i + 1 :
+                 (catData[i + 2] & ~2) == a ? i + 2 :
+                 (catData[i + 3] & ~2) == a ? i + 3 : -1);
+        if (0 <= j) {  //ヒット
+          catData[j] = d;  //ダーティ
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        j = (catData[i] == 1 ? i :
+             catData[i + 1] == 1 ? i + 1 :
+             catData[i + 2] == 1 ? i + 2 :
+             catData[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catData[j] = d;  //アロケート、ダーティ
+          XEiJ.mpuClockTime += catMainLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
       }
-      if ((catData[i + catLine] & 1) != 0) {  //ダーティ
-        XEiJ.mpuClockTime += catMainLineTime;  //排出
+      if ((catData[i] & 2) != 0) {  //ダーティ
+        if (WPL_PUSH_BUFFER) {
+          XEiJ.mpuClockTime += wplPushRemaining;
+          wplPushRemaining = catMainLineTime;  //排出
+        } else {
+          XEiJ.mpuClockTime += catMainLineTime;  //排出
+        }
       }
-      catData[i + catLine] = t | 1;  //アロケート、ダーティ
+      catData[i] = d;  //アロケート、ダーティ
       XEiJ.mpuClockTime += catMainLineTime;  //充填
-      catLine = (catLine + 1) & 3;  //ラウンドロビン
     } else {  //データでない
       XEiJ.mpuClockTime += catMainLongTime;
     }
@@ -25669,225 +28144,915 @@ public class MC68060 {
     if (!XEiJ.busWaitCycles) {  //ウェイトサイクルなし
       return;
     }
-    int tm = m60FSLW & M60_FSLW_TRANSFER_MODIFIER;
-    if (tm == M60_FSLW_TM_USER_DATA ||
-        tm == M60_FSLW_TM_SUPER_DATA) {  //データ
+    a &= -16;
+    int i;
+    int tm = (m60FSLW >> CAT_TM_SHIFT) & CAT_TM_MASK;
+    if ((CAT_TM_DATA << tm) < 0) {  //データ
       if (0 <= XEiJ.mpuCACR ||  //データキャッシュ禁止
-          2 <= catCM) {  //プリサイズまたはインプリサイズ
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
         XEiJ.mpuClockTime += catHighLongTime;
         return;
       }
-      if (catCM == 2) {  //ライトスルー
+      if (catCM == CAT_WRITETHROUGH) {  //ライトスルー
         XEiJ.mpuClockTime += catHighLongTime;
       }
-      int t = (a & -0x800) | 2;  //タグ、有効
-      int i = (a & 0x7f0) >>> 2;  //4*(0～127)
-      for (int l = 0; l < 4; l++) {
-        if ((catData[i + l] & -2) == t) {  //ヒット
-          catData[i + l] |= 1;  //ダーティ
+      int d = a | (catCM == CAT_COPYBACK ? 2 : 0);
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if ((catData[i] & ~2) == a) {  //ヒット
+          catData[i] = d;  //ダーティ
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
           return;
         }
-      }
-      for (int l = 0; l < 4; l++) {
-        if ((catData[i + l] & 2) == 0) {  //無効
-          catData[i + l] = t | 1;  //アロケート、ダーティ
+        if (catData[i] == 1) {  //無効
+          catData[i] = d;  //アロケート、ダーティ
           XEiJ.mpuClockTime += catHighLineTime;  //充填
           return;
         }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        int j = ((catData[i] & ~2) == a ? i :
+                 (catData[i + 1] & ~2) == a ? i + 1 :
+                 (catData[i + 2] & ~2) == a ? i + 2 :
+                 (catData[i + 3] & ~2) == a ? i + 3 : -1);
+        if (0 <= j) {  //ヒット
+          catData[j] = d;  //ダーティ
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        j = (catData[i] == 1 ? i :
+             catData[i + 1] == 1 ? i + 1 :
+             catData[i + 2] == 1 ? i + 2 :
+             catData[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catData[j] = d;  //アロケート、ダーティ
+          XEiJ.mpuClockTime += catHighLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
       }
-      if ((catData[i + catLine] & 1) != 0) {  //ダーティ
-        XEiJ.mpuClockTime += catHighLineTime;  //排出
+      if ((catData[i] & 2) != 0) {  //ダーティ
+        if (WPL_PUSH_BUFFER) {
+          XEiJ.mpuClockTime += wplPushRemaining;
+          wplPushRemaining = catHighLineTime;  //排出
+        } else {
+          XEiJ.mpuClockTime += catHighLineTime;  //排出
+        }
       }
-      catData[i + catLine] = t | 1;  //アロケート、ダーティ
+      catData[i] = d;  //アロケート、ダーティ
       XEiJ.mpuClockTime += catHighLineTime;  //充填
-      catLine = (catLine + 1) & 3;  //ラウンドロビン
     } else {  //データでない
       XEiJ.mpuClockTime += catHighLongTime;
     }
   }  //catWriteHigh
 
-  private static boolean catMove16InProgress;  //MOVE16実行中
-  private static int catSavedEDC;  //保存されたEDC
-  private static long catSavedMainLongTime;  //保存されたメインメモリのロング時間
-  private static long catSavedHighLongTime;  //保存されたハイメモリのロング時間
-
-  //catMove16Start ()
-  //  MOVE16開始
-  //    EDCを保存
-  //    EDCをクリア
-  //    ロングの時間を保存
-  //    ロングの時間をラインの時間の1/4に変更
-  //  MOVE16はEDCに関係なく常にラインの時間がかかる
-  private static void catMove16Start () {
+  //catReadLineMainROM (a)
+  //  リードラインメインメモリ、リードラインROM
+  public static void catReadLineMainROM (int a) {
     if (!XEiJ.busWaitCycles) {  //ウェイトサイクルなし
       return;
     }
-    XEiJ.mpuCycleCount += 11;
-    catMove16InProgress = true;
-    //EDCを保存
-    catSavedEDC = XEiJ.mpuCACR & 0x80000000;
-    //EDCをクリア
-    XEiJ.mpuCACR &= 0x7FFFFFFF;
-    //ロングの時間を保存
-    catSavedMainLongTime = catMainLongTime;
-    catSavedHighLongTime = catHighLongTime;
-    //ロングの時間をラインの時間の1/4に変更
-    catMainLongTime = catMainLineTime >> 2;
-    catHighLongTime = catHighLineTime >> 2;
-  }  //catMove16Start
+    a &= -16;
+    int i;
+    int tm = (m60FSLW >> CAT_TM_SHIFT) & CAT_TM_MASK;
+    if ((CAT_TM_DATA << tm) < 0) {  //データ
+      if (0 <= XEiJ.mpuCACR ||  //データキャッシュ禁止
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
+        XEiJ.mpuClockTime += catMainLineTime;
+        return;
+      }
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if ((catData[i] & ~2) == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        if (catData[i] == 1) {  //無効
+          catData[i] = a;  //アロケート、クリーン
+          XEiJ.mpuClockTime += catMainLineTime;  //充填
+          return;
+        }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        if ((catData[i] & ~2) == a ||
+            (catData[i + 1] & ~2) == a ||
+            (catData[i + 2] & ~2) == a ||
+            (catData[i + 3] & ~2) == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        int j = (catData[i] == 1 ? i :
+                 catData[i + 1] == 1 ? i + 1 :
+                 catData[i + 2] == 1 ? i + 2 :
+                 catData[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catData[j] = a;  //アロケート、クリーン
+          XEiJ.mpuClockTime += catMainLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
+      }
+      if ((catData[i] & 2) != 0) {  //ダーティ
+        if (WPL_PUSH_BUFFER) {
+          XEiJ.mpuClockTime += wplPushRemaining;
+          wplPushRemaining = catMainLineTime;  //排出
+        } else {
+          XEiJ.mpuClockTime += catMainLineTime;  //排出
+        }
+      }
+      catData[i] = a;  //アロケート、クリーン
+      XEiJ.mpuClockTime += catMainLineTime;  //充填
+    } else if ((CAT_TM_CODE << tm) < 0) {  //命令
+      if (0 <= (short) XEiJ.mpuCACR ||  //命令キャッシュ禁止
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
+        XEiJ.mpuClockTime += catMainLineTime;
+        return;
+      }
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if (catCode[i] == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryCode != a) {
+              catBoundaryCode = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        if (catCode[i] == 1) {  //無効
+          catCode[i] = a;  //アロケート
+          XEiJ.mpuClockTime += catMainLineTime;  //充填
+          return;
+        }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        if (catCode[i] == a ||
+            catCode[i + 1] == a ||
+            catCode[i + 2] == a ||
+            catCode[i + 3] == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryCode != a) {
+              catBoundaryCode = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        int j = (catCode[i] == 1 ? i :
+                 catCode[i + 1] == 1 ? i + 1 :
+                 catCode[i + 2] == 1 ? i + 2 :
+                 catCode[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catCode[j] = a;  //アロケート
+          XEiJ.mpuClockTime += catMainLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
+      }
+      catCode[i] = a;  //アロケート
+      XEiJ.mpuClockTime += catMainLineTime;  //充填
+    } else {  //データでも命令でもない
+      XEiJ.mpuClockTime += catMainLineTime;
+    }
+  }  //catReadLineMainROM
 
-  //catMove16End ()
-  //  MOVE16終了
-  //    EDCを復元
-  //    ロングの時間を復元
-  private static void catMove16End () {
-    if (!catMove16InProgress) {
+  //catReadLineHigh (a)
+  //  リードラインハイメモリ
+  public static void catReadLineHigh (int a) {
+    if (!XEiJ.busWaitCycles) {  //ウェイトサイクルなし
       return;
     }
-    catMove16InProgress = false;
-    //EDCを復元
-    XEiJ.mpuCACR |= catSavedEDC;
-    //ロングの時間を復元
-    catMainLongTime = catSavedMainLongTime;
-    catHighLongTime = catSavedHighLongTime;
-  }  //catMove16End
+    a &= -16;
+    int i;
+    int tm = (m60FSLW >> CAT_TM_SHIFT) & CAT_TM_MASK;
+    if ((CAT_TM_DATA << tm) < 0) {  //データ
+      if (0 <= XEiJ.mpuCACR ||  //データキャッシュ禁止
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
+        XEiJ.mpuClockTime += catHighLineTime;
+        return;
+      }
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if ((catData[i] & ~2) == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        if (catData[i] == 1) {  //無効
+          catData[i] = a;  //アロケート、クリーン
+          XEiJ.mpuClockTime += catHighLineTime;  //充填
+          return;
+        }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        if ((catData[i] & ~2) == a ||
+            (catData[i + 1] & ~2) == a ||
+            (catData[i + 2] & ~2) == a ||
+            (catData[i + 3] & ~2) == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        int j = (catData[i] == 1 ? i :
+                 catData[i + 1] == 1 ? i + 1 :
+                 catData[i + 2] == 1 ? i + 2 :
+                 catData[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catData[j] = a;  //アロケート、クリーン
+          XEiJ.mpuClockTime += catHighLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
+      }
+      if ((catData[i] & 2) != 0) {  //ダーティ
+        if (WPL_PUSH_BUFFER) {
+          XEiJ.mpuClockTime += wplPushRemaining;
+          wplPushRemaining = catHighLineTime;  //排出
+        } else {
+          XEiJ.mpuClockTime += catHighLineTime;  //排出
+        }
+      }
+      catData[i] = a;  //アロケート、クリーン
+      XEiJ.mpuClockTime += catHighLineTime;  //充填
+    } else if ((CAT_TM_CODE << tm) < 0) {  //命令
+      if (0 <= (short) XEiJ.mpuCACR ||  //命令キャッシュ禁止
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
+        XEiJ.mpuClockTime += catHighLineTime;
+        return;
+      }
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if (catCode[i] == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryCode != a) {
+              catBoundaryCode = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        if (catCode[i] == 1) {  //無効
+          catCode[i] = a;  //アロケート
+          XEiJ.mpuClockTime += catHighLineTime;  //充填
+          return;
+        }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        if (catCode[i] == a ||
+            catCode[i + 1] == a ||
+            catCode[i + 2] == a ||
+            catCode[i + 3] == a) {  //ヒット
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryCode != a) {
+              catBoundaryCode = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        int j = (catCode[i] == 1 ? i :
+                 catCode[i + 1] == 1 ? i + 1 :
+                 catCode[i + 2] == 1 ? i + 2 :
+                 catCode[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catCode[j] = a;  //アロケート
+          XEiJ.mpuClockTime += catHighLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
+      }
+      catCode[i] = a;  //アロケート
+      XEiJ.mpuClockTime += catHighLineTime;  //充填
+    } else {  //データでも命令でもない
+      XEiJ.mpuClockTime += catHighLineTime;
+    }
+  }  //catReadLineHigh
+
+  //catWriteLineMain (a)
+  //  ライトラインメインメモリ
+  public static void catWriteLineMain (int a) {
+    if (!XEiJ.busWaitCycles) {  //ウェイトサイクルなし
+      return;
+    }
+    a &= -16;
+    int i;
+    int tm = (m60FSLW >> CAT_TM_SHIFT) & CAT_TM_MASK;
+    if ((CAT_TM_DATA << tm) < 0) {  //データ
+      if (0 <= XEiJ.mpuCACR ||  //データキャッシュ禁止
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
+        XEiJ.mpuClockTime += catMainLineTime;
+        return;
+      }
+      if (catCM == CAT_WRITETHROUGH) {  //ライトスルー
+        XEiJ.mpuClockTime += catMainLineTime;
+      }
+      int d = a | (catCM == CAT_COPYBACK ? 2 : 0);
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if ((catData[i] & ~2) == a) {  //ヒット
+          catData[i] = d;  //ダーティ
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        if (catData[i] == 1) {  //無効
+          catData[i] = d;  //アロケート、ダーティ
+          XEiJ.mpuClockTime += catMainLineTime;  //充填
+          return;
+        }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        int j = ((catData[i] & ~2) == a ? i :
+                 (catData[i + 1] & ~2) == a ? i + 1 :
+                 (catData[i + 2] & ~2) == a ? i + 2 :
+                 (catData[i + 3] & ~2) == a ? i + 3 : -1);
+        if (0 <= j) {  //ヒット
+          catData[j] = d;  //ダーティ
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        j = (catData[i] == 1 ? i :
+             catData[i + 1] == 1 ? i + 1 :
+             catData[i + 2] == 1 ? i + 2 :
+             catData[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catData[j] = d;  //アロケート、ダーティ
+          XEiJ.mpuClockTime += catMainLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
+      }
+      if ((catData[i] & 2) != 0) {  //ダーティ
+        if (WPL_PUSH_BUFFER) {
+          XEiJ.mpuClockTime += wplPushRemaining;
+          wplPushRemaining = catMainLineTime;  //排出
+        } else {
+          XEiJ.mpuClockTime += catMainLineTime;  //排出
+        }
+      }
+      catData[i] = d;  //アロケート、ダーティ
+      XEiJ.mpuClockTime += catMainLineTime;  //充填
+    } else {  //データでない
+      XEiJ.mpuClockTime += catMainLineTime;
+    }
+  }  //catWriteLineMain
+
+  //catWriteLineHigh (a)
+  //  ライトラインハイメモリ
+  public static void catWriteLineHigh (int a) {
+    if (!XEiJ.busWaitCycles) {  //ウェイトサイクルなし
+      return;
+    }
+    a &= -16;
+    int i;
+    int tm = (m60FSLW >> CAT_TM_SHIFT) & CAT_TM_MASK;
+    if ((CAT_TM_DATA << tm) < 0) {  //データ
+      if (0 <= XEiJ.mpuCACR ||  //データキャッシュ禁止
+          CAT_PRECISE <= catCM) {  //プリサイズまたはインプリサイズ
+        XEiJ.mpuClockTime += catHighLineTime;
+        return;
+      }
+      if (catCM == CAT_WRITETHROUGH) {  //ライトスルー
+        XEiJ.mpuClockTime += catHighLineTime;
+      }
+      int d = a | (catCM == CAT_COPYBACK ? 2 : 0);
+      if (CAT_WAYS == 1) {  //1-way
+        i = (a >>> 4) & (CAT_SIZE - 1);
+        if ((catData[i] & ~2) == a) {  //ヒット
+          catData[i] = d;  //ダーティ
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        if (catData[i] == 1) {  //無効
+          catData[i] = d;  //アロケート、ダーティ
+          XEiJ.mpuClockTime += catHighLineTime;  //充填
+          return;
+        }
+      } else {  //4-way
+        i = (a >>> 2) & (CAT_SIZE - 4);
+        int j = ((catData[i] & ~2) == a ? i :
+                 (catData[i + 1] & ~2) == a ? i + 1 :
+                 (catData[i + 2] & ~2) == a ? i + 2 :
+                 (catData[i + 3] & ~2) == a ? i + 3 : -1);
+        if (0 <= j) {  //ヒット
+          catData[j] = d;  //ダーティ
+          if (CAT_BOUNDARY_PENALTY) {
+            if (catBoundaryData != a) {
+              catBoundaryData = a;
+              XEiJ.mpuCycleCount++;
+            }
+          }
+          return;
+        }
+        j = (catData[i] == 1 ? i :
+             catData[i + 1] == 1 ? i + 1 :
+             catData[i + 2] == 1 ? i + 2 :
+             catData[i + 3] == 1 ? i + 3 : -1);
+        if (0 <= j) {  //無効
+          catData[j] = d;  //アロケート、ダーティ
+          XEiJ.mpuClockTime += catHighLineTime;  //充填
+          return;
+        }
+        i += catRoundRobin;
+        catRoundRobin = (catRoundRobin + 1) & 3;
+      }
+      if ((catData[i] & 2) != 0) {  //ダーティ
+        if (WPL_PUSH_BUFFER) {
+          XEiJ.mpuClockTime += wplPushRemaining;
+          wplPushRemaining = catHighLineTime;  //排出
+        } else {
+          XEiJ.mpuClockTime += catHighLineTime;  //排出
+        }
+      }
+      catData[i] = d;  //アロケート、ダーティ
+      XEiJ.mpuClockTime += catHighLineTime;  //充填
+    } else {  //データでない
+      XEiJ.mpuClockTime += catHighLineTime;
+    }
+  }  //catWriteLineHigh
 
   //catInvL (id, a)
   //  ライン無効
   private static void catInvL (int id, int a) {
-    int t = (a & -0x800) | 2;  //タグ、有効
-    int i = (a & 0x7f0) >>> 2;  //4*(0～127)
-    if ((id & 1) != 0) {  //データ
-      for (int l = 0; l < 4; l++) {
-        if ((catData[i + l] & -2) == t) {  //ヒット
-          catData[i + l] = 0;  //無効
-          break;
+    a &= -16;
+    if (CAT_WAYS == 1) {  //1-way
+      int i = (a >>> 4) & (CAT_SIZE - 1);
+      if ((id & 1) != 0) {  //データ
+        if ((catData[i] & ~2) == a) {  //ヒット
+          catData[i] = 1;  //無効
+        }
+      }
+      if ((id & 2) != 0) {  //命令
+        if (catCode[i] == a) {  //ヒット
+          catCode[i] = 1;  //無効
+        }
+      }
+    } else {  //4-way
+      int i = (a >>> 2) & (CAT_SIZE - 4);
+      if ((id & 1) != 0) {  //データ
+        int j = ((catData[i] & ~2) == a ? i :
+                 (catData[i + 1] & ~2) == a ? i + 1 :
+                 (catData[i + 2] & ~2) == a ? i + 2 :
+                 (catData[i + 3] & ~2) == a ? i + 3 : -1);
+        if (0 <= j) {  //ヒット
+          catData[j] = 1;  //無効
+        }
+      }
+      if ((id & 2) != 0) {  //命令
+        int j = (catCode[i] == a ? i :
+                 catCode[i + 1] == a ? i + 1 :
+                 catCode[i + 2] == a ? i + 2 :
+                 catCode[i + 3] == a ? i + 3 : -1);
+        if (0 <= j) {  //ヒット
+          catCode[j] = 1;  //無効
         }
       }
     }
-    if ((id & 2) != 0) {  //命令
-      for (int l = 0; l < 4; l++) {
-        if ((catInst[i + l] & -2) == t) {  //ヒット
-          catInst[i + l] = 0;  //無効
-          break;
-        }
-      }
-    }
-    XEiJ.mpuClockTime += XEiJ.mpuCycleUnit * 18;  //<=18
+    XEiJ.mpuCycleCount += 18;  //<=18
   }  //catInvL
 
   //catInvP (id, a)
   //  ページ無効
   private static void catInvP (int id, int a) {
-    int t = (a & -0x800) | 2;  //タグ、有効
+    a &= mmuPageAddressMask;
+    int m = mmuPageAddressMask | 1;
     if ((id & 1) != 0) {  //データ
-      for (int i = 0; i < 512; i++) {
-        if ((catData[i] & -2) == t) {  //ヒット
-          catData[i] = 0;  //無効
+      for (int i = 0; i < CAT_SIZE; i++) {
+        if ((catData[i] & m) == a) {  //ヒット
+          catData[i] = 1;  //無効
         }
       }
     }
     if ((id & 2) != 0) {  //命令
-      for (int i = 0; i < 512; i++) {
-        if ((catInst[i] & -2) == t) {  //ヒット
-          catInst[i] = 0;  //無効
+      for (int i = 0; i < CAT_SIZE; i++) {
+        if ((catCode[i] & m) == a) {  //ヒット
+          catCode[i] = 1;  //無効
         }
       }
     }
-    XEiJ.mpuClockTime += XEiJ.mpuCycleUnit * (18 + 256);  //<=274
+    XEiJ.mpuCycleCount += 18 + 256;  //<=274
   }  //catInvP
 
   //catInvA (id)
   //  全無効
   private static void catInvA (int id) {
     if ((id & 1) != 0) {  //データ
-      Arrays.fill (catData, 0);  //無効
+      Arrays.fill (catData, 1);  //無効
     }
     if ((id & 2) != 0) {  //命令
-      Arrays.fill (catInst, 0);  //無効
+      Arrays.fill (catCode, 1);  //無効
     }
-    XEiJ.mpuClockTime += XEiJ.mpuCycleUnit * 18;  //<=17
+    XEiJ.mpuCycleCount += 18;  //<=17
   }  //catInvA
 
   //catPushL (id, a)
   //  ラインプッシュ
   private static void catPushL (int id, int a) {
-    int k = 0;
-    int t = (a & -0x800) | 2;  //タグ、有効
-    int i = (a & 0x7f0) >>> 2;  //4*(0～127)
-    if ((id & 1) != 0) {  //データ
-      for (int l = 0; l < 4; l++) {
-        if ((catData[i + l] & -2) == t) {  //ヒット
-          if ((catData[i + l] & 1) == 1) {  //ダーティ
-            k++;  //ライトライン
-          }
-          catData[i + l] = 0;  //無効
-          break;
+    a &= -16;
+    int k2 = 0;
+    if (CAT_WAYS == 1) {  //1-way
+      int i = (a >>> 4) & (CAT_SIZE - 1);
+      if ((id & 1) != 0) {  //データ
+        if ((catData[i] & ~2) == a) {  //ヒット
+          k2 += (catData[i] & 2);  //ダーティ
+          catData[i] = 1;  //無効
+        }
+      }
+      if ((id & 2) != 0) {  //命令
+        if (catCode[i] == a) {  //ヒット
+          catCode[i] = 1;  //無効
+        }
+      }
+    } else {  //4-way
+      int i = (a >>> 2) & (CAT_SIZE - 4);
+      if ((id & 1) != 0) {  //データ
+        int j = ((catData[i] & ~2) == a ? i :
+                 (catData[i + 1] & ~2) == a ? i + 1 :
+                 (catData[i + 2] & ~2) == a ? i + 2 :
+                 (catData[i + 3] & ~2) == a ? i + 3 : -1);
+        if (0 <= j) {  //ヒット
+          k2 += (catData[j] & 2);  //ダーティ
+          catData[j] = 1;  //無効
+        }
+      }
+      if ((id & 2) != 0) {  //命令
+        int j = (catCode[i] == a ? i :
+                 catCode[i + 1] == a ? i + 1 :
+                 catCode[i + 2] == a ? i + 2 :
+                 catCode[i + 3] == a ? i + 3 : -1);
+        if (0 <= j) {  //ヒット
+          catCode[j] = 1;  //無効
         }
       }
     }
-    if ((id & 2) != 0) {  //命令
-      for (int l = 0; l < 4; l++) {
-        if ((catInst[i + l] & -2) == t) {  //ヒット
-          catInst[i + l] = 0;  //無効
-          break;
-        }
-      }
+    XEiJ.mpuCycleCount += 18;
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
     }
-    long lineTime = (XEiJ.busExMemoryStart <= a && a < XEiJ.busExMemoryStart + XEiJ.busExMemorySize
-                     ? catHighLineTime : catMainLineTime);
-    XEiJ.mpuClockTime += XEiJ.mpuCycleUnit * 18 + lineTime * k;  //<=26
+    //!!! 軽量化のためハイメモリのライン転送時間を用いる
+    XEiJ.mpuClockTime += catHighLineTime * (k2 >> 1);  //<=26
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //catPushL
 
   //catPushP (id, a)
   //  ページプッシュ
   private static void catPushP (int id, int a) {
-    int k = 0;
-    int t = (a & -0x800) | 2;  //タグ、有効
+    a &= mmuPageAddressMask;
+    int m = mmuPageAddressMask | 1;
+    int k2 = 0;
     if ((id & 1) != 0) {  //データ
-      for (int i = 0; i < 512; i++) {
-        if ((catData[i] & -2) == t) {  //ヒット
-          if ((catData[i] & 1) == 1) {  //ダーティ
-            k++;  //ライトライン
-          }
-          catData[i] = 0;  //無効
+      for (int i = 0; i < CAT_SIZE; i++) {
+        if ((catData[i] & m) == a) {  //ヒット
+          k2 += (catData[i] & 2);  //ダーティ
+          catData[i] = 1;  //無効
         }
       }
     }
     if ((id & 2) != 0) {  //命令
-      for (int i = 0; i < 512; i++) {
-        if ((catInst[i] & -2) == t) {  //ヒット
-          catInst[i] = 0;  //無効
+      for (int i = 0; i < CAT_SIZE; i++) {
+        if ((catCode[i] & m) == a) {  //ヒット
+          catCode[i] = 1;  //無効
         }
       }
     }
-    long lineTime = (XEiJ.busExMemoryStart <= a && a < XEiJ.busExMemoryStart + XEiJ.busExMemorySize
-                     ? catHighLineTime : catMainLineTime);
-    XEiJ.mpuClockTime += XEiJ.mpuCycleUnit * (18 + 256) + lineTime * k;  //<=2838
+    XEiJ.mpuCycleCount += 18 + 256;
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    //!!! 軽量化のためハイメモリのライン転送時間を用いる
+    XEiJ.mpuClockTime += catHighLineTime * (k2 >> 1);  //<=2838
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //catPushP
 
   //catPushA (id)
   //  全プッシュ
   private static void catPushA (int id) {
-    int km = 0, kh = 0;
+    int k2 = 0;
     if ((id & 1) != 0) {  //データ
-      for (int i = 0; i < 512; i++) {
-        if ((catData[i] & 3) == 3) {  //有効、ダーティ
-          int a = catData[i] & -4;
-          if (XEiJ.busExMemoryStart <= a && a < XEiJ.busExMemoryStart + XEiJ.busExMemorySize) {
-            kh++;
-          } else {
-            km++;
-          }
-        }
+      for (int i = 0; i < CAT_SIZE; i++) {
+        k2 += (catData[i] & 2);  //ダーティ
       }
-      Arrays.fill (catData, 0);  //無効
+      Arrays.fill (catData, 1);  //無効
     }
     if ((id & 2) != 0) {  //命令
-      Arrays.fill (catInst, 0);  //無効
+      Arrays.fill (catCode, 1);  //無効
     }
-    XEiJ.mpuClockTime += XEiJ.mpuCycleUnit * (18 + 256) + catMainLineTime * km + catHighLineTime * kh;  //<=5394
+    XEiJ.mpuCycleCount += 18 + 256;
+    if (WPL_ON) {
+      wplStartTime = XEiJ.mpuClockTime;
+    }
+    //!!! 軽量化のためハイメモリのライン転送時間を用いる
+    XEiJ.mpuClockTime += catHighLineTime * (k2 >> 1);  //<=5394
+    if (WPL_ON) {
+      wplWriteTime += XEiJ.mpuClockTime - wplStartTime;
+    }
   }  //catPushA
+
+
+
+  //BRP branch prediction 分岐予測
+  //  ここでは
+  //    userとsuperにそれぞれ64-entry,1-wayの分岐キャッシュを設ける
+  //  スイッチ
+  //    CACR bit23 EBC=1で有効
+  //    CACR bit22 CABC=1ですべてクリア
+  //    CACR bit21 CUBC=1でuserのみクリア
+
+  //設定
+  public static final boolean BRP_ON = true;
+  public static final int BRP_BITS = 8;  //entry。本来は256-entry
+  public static final int BRP_SIZE = 1 << BRP_BITS;
+  public static final int BRP_WAYS = 4;  //way。1または4。本来は4-way
+  public static final int BRP_MINIMUM = 0;  //分岐命令の最小サイクル数
+  public static boolean brpEnabled;
+
+  //分岐キャッシュの配列
+  //  1-wayのときpc0のbit(BITS)-1を1組ずつ、4-wayのときpc0のbit(BITS-2)-1を4組ずつ
+  //  [0]  pc0&-2。1=無効
+  //  [1]  taken?1:0。0=前回は分岐しなかった,1=前回は分岐した
+  public static final int[] brpUser = new int[2 * BRP_SIZE];
+  public static final int[] brpSuper = new int[2 * BRP_SIZE];
+  public static int brpRoundRobin;
+
+  //brpReset ()
+  //  リセット
+  public static void brpReset () {
+    brpClearAll ();
+    brpEnabled = false;
+    brpRoundRobin = 0;
+  }  //brpReset
+
+  //brpClearAll ()
+  //  すべてクリア
+  public static void brpClearAll () {
+    Arrays.fill (brpUser, 1);  //無効
+    Arrays.fill (brpSuper, 1);  //無効
+  }  //brpClearAll
+
+  //brpClearUser ()
+  //  userのみクリア
+  public static void brpClearUser () {
+    Arrays.fill (brpUser, 1);  //無効
+  }  //brpClearUser
+
+  //predicted = brpSearch (taken)
+  //  検索
+  //  taken  false=今回は分岐しない,true=今回は分岐する
+  //  predicted  -1=予測なし,0=予測成功,1=予測失敗
+  public static int brpSearch (boolean taken) {
+    if (!brpEnabled) {  //予測なし
+      return -1;
+    }
+    int[] a = XEiJ.regSRS == 0 ? brpUser : brpSuper;
+    int p = XEiJ.regPC0 & -2;
+    int t = taken ? 1 : 0;
+    int i;
+    if (BRP_WAYS == 1) {  //1-way
+      i = p & ((BRP_SIZE - 1) << 1);
+      if (a[i] == p) {  //予測あり
+        if (a[i + 1] == t) {  //予測成功
+          return 0;
+        }
+        a[i + 1] = t;  //予測失敗
+        return 1;
+      }
+    } else {  //4-way
+      i = (p << 2) & ((BRP_SIZE - 4) << 1);
+      int j = (a[i] == p ? i + 1 :
+               a[i + 2] == p ? i + 3 :
+               a[i + 4] == p ? i + 5 :
+               a[i + 6] == p ? i + 7 : -1);
+      if (0 <= j) {  //予測あり
+        if (a[j] == t) {  //予測成功
+          return 0;
+        }
+        a[j] = t;  //予測失敗
+        return 1;
+      }
+      i += brpRoundRobin;
+      brpRoundRobin = (brpRoundRobin + 2) & 6;
+    }
+    a[i] = p;  //予測なし
+    a[i + 1] = t;
+    return -1;
+  }  //brpSearch
+
+
+
+  //SSD superscalar dispatch スーパースカラディスパッチ
+  //  ここでは
+  //    ディスパッチテスト2のみ実装する
+  //    命令の分類に従って命令のクロック数をオーバーラップさせる
+  //    キャッシュの状態、アドレッシングモード、レジスタの競合などは考慮しない
+  //  スイッチ
+  //    PCR bit0 ESS=1で有効
+  //  リセット
+  //    オーバーラップ可能クロック数=0
+  //  命令毎に
+  //    以下のいずれか
+  //      命令の分類=pOEP|sOEP
+  //      命令の分類=pOEP-only
+  //      命令の分類=pOEP-until-last
+  //      命令の分類=pOEP-but allows-sOEP
+  //  命令のクロック数を時刻に加える前
+  //    命令の分類がpOEP|sOEPかつオーバーラップ可能クロック数が0でないとき
+  //      命令のクロック数=max(0,命令のクロック数-オーバーラップ可能クロック数)
+  //      オーバーラップ可能クロック数=0
+  //    さもなくば命令の分類がpOEP-onlyのとき
+  //      オーバーラップ可能クロック数=0
+  //    さもなくば命令の分類がpOEP-until-lastのとき
+  //      オーバーラップ可能クロック数=1
+  //   さもなくば
+  //      オーバーラップ可能クロック数=命令のクロック数
+
+  //設定
+  public static final boolean SSD_ON = true;
+  public static boolean ssdEnabled;  //有効
+
+  //ディスパッチ
+  public static final int SSD_BOTH   = 0;  //pOEP|sOEP
+  public static final int SSD_ONLY   = 1;  //pOEP-only
+  public static final int SSD_UNTIL  = 2;  //pOEP-until-last
+  public static final int SSD_ALLOWS = 3;  //pOEP-but allows-sOEP
+  public static final int SSD_BRANCH = 4;  //分岐命令
+  public static int ssdClass;  //分類
+  public static int ssdClocks;  //オーバーラップ可能クロック数
+
+  //ssdReset ()
+  //  リセット
+  public static void ssdReset () {
+    ssdEnabled = false;
+    ssdClass = SSD_ONLY;
+    ssdClocks = 0;
+  }  //ssdReset
+
+  //ssdDispatch ()
+  //  ディスパッチ
+  public static void ssdDispatch () {
+    if (false) {
+      //pOEP|sOEPだが3ワードを超えているときpOEP-onlyに変更する
+      //  書き忘れていなければ分岐命令は含まれないのでpcを比較できる
+      if (ssdClass == SSD_BOTH && XEiJ.regPC0 + 6 < XEiJ.regPC) {
+        ssdClass = SSD_ONLY;
+      }
+    }
+    if (false) {
+      //pOEP|sOEPだが1クロックを超えているときpOEP-but allows-sOEPに変更する
+      if (ssdClass == SSD_BOTH && 1 < XEiJ.mpuCycleCount) {
+        ssdClass = SSD_ALLOWS;
+      }
+    }
+    //直前がpOEP-until-lastまたはpOEP-but allows-sOEPで今回がpOEP|sOEPのときオーバーラップする
+    if (ssdClass == SSD_BOTH && ssdClocks != 0) {  //オーバーラップできる
+      XEiJ.mpuCycleCount = Math.max (0, XEiJ.mpuCycleCount - ssdClocks);  //そのぶん減らす
+      ssdClocks = 0;  //次の命令はオーバーラップできない
+    } else {
+      ssdClocks = (ssdClass == SSD_ONLY || ssdClass == SSD_BRANCH ? 0 :  //次の命令はオーバーラップできない
+                   ssdClass == SSD_UNTIL ? 1 :  //次の命令は1クロックだけオーバーラップできる
+                   XEiJ.mpuCycleCount);  //SSD_ALLOWS。次の命令はオーバーラップできる
+    }
+  }  //ssdDispatch
+
+
+
+  //WPL 書き込みパイプライン
+  //  ここでは
+  //    命令の所要時間と書き込みの所要時間を分ける
+  //    ストアバッファのFIFOはないのでスイッチ(CACR bit29 ESB)は参照しない
+  //  リセット
+  //    書き込み残り時間=0
+  //    命令の読み出し時間=0
+  //    命令の書き込み時間=0
+  //  読み出す前
+  //    読み書き開始時刻=時刻
+  //  読み出した後
+  //    命令の読み出し時間+=時刻-読み書き開始時刻
+  //  書き込む前
+  //    読み書き開始時刻=時刻
+  //  書き込んだ後
+  //    命令の書き込み時間+=時刻-読み書き開始時刻
+  //  命令の所要時間を時刻に加える前
+  //    命令の所要時間=1クロックあたりの時間*命令のクロック数
+  //    命令の読み出し時間+命令の書き込み時間が0のとき(命令が読み書きを行わなかったとき)
+  //      書き込み残り時間=max(0,書き込み残り時間-命令の所要時間)
+  //    さもなくば(命令が読み書きを行ったとき)
+  //      時刻+=書き込み残り時間
+  //      書き込み残り時間=0
+  //      命令の読み出し時間=0
+  //      命令の書き込み時間が0でないとき(命令が書き込みを行ったとき)
+  //        時刻-=命令の書き込み時間
+  //        書き込み残り時間=命令の書き込み時間
+  //        命令の書き込み時間=0
+  //    時刻+=命令の所要時間
+  //!!! 本来はアラインメントで分けたパーツ単位で処理するべきだが命令単位で処理している
+  //!!! HFSの読み書きの時間は含まれる
+  //!!! DMACの読み書きの時間は含まれない
+  public static final boolean WPL_ON = true;
+  public static long wplRemaining;  //書き込み残り時間
+  public static long wplReadTime;  //命令の読み出し時間
+  public static long wplWriteTime;  //命令の書き込み時間
+  public static long wplStartTime;  //読み書き開始時刻
+
+  //プッシュバッファ
+  //  キャッシュから排出するとき
+  //    書き込み時間+=プッシュバッファ書き込み残り時間
+  //    プッシュバッファ書き込み残り時間=ライン転送時間
+  //    (排出を0サイクルで終了する)
+  //  命令の所要時間を時刻に加える前
+  //    書き込み残り時間==0&&プッシュバッファ書き込み残り時間!=0
+  //    書き込み残り時間=プッシュバッファ書き込み残り時間
+  //    プッシュバッファ書き込み残り時間=0
+  public static final boolean WPL_PUSH_BUFFER = WPL_ON && true;
+  public static long wplPushRemaining;  //プッシュバッファ書き込み残り時間
+
+  //wplReset ()
+  //  リセット
+  public static void wplReset () {
+    wplRemaining = 0L;
+    wplReadTime = 0L;
+    wplWriteTime = 0L;
+    wplStartTime = 0L;
+    if (WPL_PUSH_BUFFER) {
+      wplPushRemaining = 0L;
+    }
+  }  //wplReset
+
+  //wplCalculate ()
+  //  時刻に命令の所要時間を加える
+  public static void wplCalculate () {
+    long time = XEiJ.mpuModifiedUnit * XEiJ.mpuCycleCount;  //命令の所要時間
+    if (wplReadTime + wplWriteTime == 0L) {  //命令が読み書きを行わなかったとき
+      wplRemaining = Math.max (0L, wplRemaining - time);
+    } else {  //命令が読み書きを行ったとき
+      XEiJ.mpuClockTime += wplRemaining;
+      wplRemaining = 0L;
+      wplReadTime = 0L;
+      if (wplWriteTime != 0L) {  //命令が書き込みを行ったとき
+        XEiJ.mpuClockTime -= wplWriteTime;
+        wplRemaining = wplWriteTime;
+        wplWriteTime = 0L;
+      }
+    }
+    if ( WPL_PUSH_BUFFER) {
+      if (wplRemaining == 0L && wplPushRemaining != 0L) {
+        wplRemaining = wplPushRemaining;
+        wplPushRemaining = 0L;
+      }
+    }
+    XEiJ.mpuClockTime += time;
+  }  //wplCalculate
 
 
 

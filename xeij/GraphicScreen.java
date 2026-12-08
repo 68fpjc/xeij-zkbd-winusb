@@ -42,7 +42,7 @@ public class GraphicScreen {
   //  初期ノイズを書き込む
   public static void graWriteNoise () {
     //Malfunction.reset ();
-    Malfunction.fill (graM4, 0, graM4.length, graGraphicNoise, 0xf);
+    Malfunction.fill (graM4, 0, 0x400000, graGraphicNoise, 0xf);
     Malfunction.fill (MainMemory.mmrM8, 0x00e00000, 0x00e80000, graTextNoise, -1);
   }  //graWriteNoise
 
