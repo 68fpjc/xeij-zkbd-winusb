@@ -112,7 +112,7 @@ public class ExpressionEvaluator extends EFPBox {
      "        0x1.9p+6 $64            16進数\n" +
      "        Infinity NaN            無限大, 非数\n" +
      "数学定数\n" +
-     "        Apery Catalan E Eular Pi\n" +
+     "        Apery Catalan E Euler Pi\n" +
      "文字コード\n" +
      "        'A'\n" +
      "文字列\n" +
@@ -208,7 +208,7 @@ public class ExpressionEvaluator extends EFPBox {
      "        0x1.9p+6 $64            hexadecimal number\n" +
      "        Infinity NaN            infinity, not a number\n" +
      "mathematical constant\n" +
-     "        Apery Catalan E Eular Pi\n" +
+     "        Apery Catalan E Euler Pi\n" +
      "character code\n" +
      "        'A'\n" +
      "string\n" +

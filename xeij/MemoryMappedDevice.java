@@ -34,9 +34,6 @@
 
 package xeij;
 
-import java.lang.*;  //Boolean,Character,Class,Comparable,Double,Exception,Float,IllegalArgumentException,Integer,Long,Math,Number,Object,Runnable,SecurityException,String,StringBuilder,System
-import java.util.*;  //ArrayList,Arrays,Calendar,GregorianCalendar,HashMap,Map,Map.Entry,Timer,TimerTask,TreeMap
-
 public enum MemoryMappedDevice {
 
   //--------------------------------------------------------------------------------
@@ -56,27 +53,15 @@ public enum MemoryMappedDevice {
     }
     @Override protected int mmdPws (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getShort (a);
-      } else {
-        return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-      }
+      return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPwz (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getChar (a);
-      } else {
-        return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-      }
+      return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPls (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getInt (a);
-      } else {
-        return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-      }
+      return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
     }
     //リード
     @Override protected byte mmdRbs (int a) throws M68kException {
@@ -92,57 +77,33 @@ public enum MemoryMappedDevice {
     @Override protected int mmdRws (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.ram;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getShort (a);
-       } else {
-         return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-       }
+       return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRwz (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.ram;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getChar (a);
-       } else {
-         return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-       }
+       return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRls (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.ramlong;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getInt (a);
-       } else {
-         return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-       }
+       return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
      }
     //ライト
     @Override protected void mmdWb (int a, int d) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.ram;
        a &= XEiJ.BUS_MOTHER_MASK;
-       MainMemory.mmrM8[a    ] = (byte)  d;
+       MainMemory.mmrM8[a] = (byte) d;
      }
     @Override protected void mmdWw (int a, int d) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.ram;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         MainMemory.mmrBuffer.putShort (a, (short) d);
-       } else {
-         MainMemory.mmrM8[a    ] = (byte) (d >> 8);
-         MainMemory.mmrM8[a + 1] = (byte)  d;
-       }
+       XEiJ.SHORT_VIEW.set (MainMemory.mmrM8, a, (short) d);
      }
     @Override protected void mmdWl (int a, int d) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.ramlong;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         MainMemory.mmrBuffer.putInt (a, d);
-       } else {
-         MainMemory.mmrM8[a    ] = (byte) (d >> 24);
-         MainMemory.mmrM8[a + 1] = (byte) (d >> 16);
-         MainMemory.mmrM8[a + 2] = (byte) (d >> 8);
-         MainMemory.mmrM8[a + 3] = (byte)  d;
-       }
+       XEiJ.INT_VIEW.set (MainMemory.mmrM8, a, d);
      }
   },  //MMD_MMR
 
@@ -161,27 +122,15 @@ public enum MemoryMappedDevice {
     }
     @Override protected int mmdPws (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getShort (a);
-      } else {
-        return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-      }
+      return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPwz (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getChar (a);
-      } else {
-        return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-      }
+      return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPls (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getInt (a);
-      } else {
-        return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-      }
+      return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
     }
     //リード
     @Override protected byte mmdRbs (int a) throws M68kException {
@@ -212,11 +161,7 @@ public enum MemoryMappedDevice {
          XEiJ.mpuClockTime += XEiJ.busWaitTime.ram;
        }
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getShort (a);
-       } else {
-         return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-       }
+       return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRwz (int a) throws M68kException {
        if (MC68060.CAT_ON &&
@@ -226,11 +171,7 @@ public enum MemoryMappedDevice {
          XEiJ.mpuClockTime += XEiJ.busWaitTime.ram;
        }
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getChar (a);
-       } else {
-         return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-       }
+       return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRls (int a) throws M68kException {
        if (MC68060.CAT_ON &&
@@ -240,11 +181,7 @@ public enum MemoryMappedDevice {
          XEiJ.mpuClockTime += XEiJ.busWaitTime.ramlong;
        }
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getInt (a);
-       } else {
-         return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-       }
+       return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
      }
     //ライト
     @Override protected void mmdWb (int a, int d) throws M68kException {
@@ -255,7 +192,7 @@ public enum MemoryMappedDevice {
          XEiJ.mpuClockTime += XEiJ.busWaitTime.ram;
        }
        a &= XEiJ.BUS_MOTHER_MASK;
-       MainMemory.mmrM8[a    ] = (byte)  d;
+       MainMemory.mmrM8[a] = (byte) d;
      }
     @Override protected void mmdWw (int a, int d) throws M68kException {
        if (MC68060.CAT_ON &&
@@ -265,12 +202,7 @@ public enum MemoryMappedDevice {
          XEiJ.mpuClockTime += XEiJ.busWaitTime.ram;
        }
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         MainMemory.mmrBuffer.putShort (a, (short) d);
-       } else {
-         MainMemory.mmrM8[a    ] = (byte) (d >> 8);
-         MainMemory.mmrM8[a + 1] = (byte)  d;
-       }
+       XEiJ.SHORT_VIEW.set (MainMemory.mmrM8, a, (short) d);
      }
     @Override protected void mmdWl (int a, int d) throws M68kException {
        if (MC68060.CAT_ON &&
@@ -280,14 +212,28 @@ public enum MemoryMappedDevice {
          XEiJ.mpuClockTime += XEiJ.busWaitTime.ramlong;
        }
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         MainMemory.mmrBuffer.putInt (a, d);
+       XEiJ.INT_VIEW.set (MainMemory.mmrM8, a, d);
+     }
+    //ライン
+    @Override protected void mmdReadLine (byte[] m, int o, int a) throws M68kException {
+       if (MC68060.CAT_ON) {
+         MC68060.catReadLineMainROM (a);
        } else {
-         MainMemory.mmrM8[a    ] = (byte) (d >> 24);
-         MainMemory.mmrM8[a + 1] = (byte) (d >> 16);
-         MainMemory.mmrM8[a + 2] = (byte) (d >> 8);
-         MainMemory.mmrM8[a + 3] = (byte)  d;
+         XEiJ.mpuClockTime += XEiJ.busWaitTime.ramlong << 2;
        }
+       System.arraycopy (MainMemory.mmrM8, a & XEiJ.BUS_MOTHER_MASK,  //from
+                         m, o,  //to
+                         16);  //length
+     }
+    @Override protected void mmdWriteLine (int a, byte[] m, int o) throws M68kException {
+       if (MC68060.CAT_ON) {
+         MC68060.catWriteLineMain (a);
+       } else {
+         XEiJ.mpuClockTime += XEiJ.busWaitTime.ramlong << 2;
+       }
+       System.arraycopy (m, o,  //from
+                         MainMemory.mmrM8, a & XEiJ.BUS_MOTHER_MASK,  //to
+                         16);  //length
      }
   },  //MMD_MM6
 
@@ -350,15 +296,15 @@ public enum MemoryMappedDevice {
     }
     @Override protected int mmdPws (int a) {
       a -= XEiJ.busExMemoryStart;
-      return XEiJ.busExMemoryArray[a] << 8 | (XEiJ.busExMemoryArray[a + 1] & 0xff);
+      return (short) XEiJ.SHORT_VIEW.get (XEiJ.busExMemoryArray, a);
     }
     @Override protected int mmdPwz (int a) {
       a -= XEiJ.busExMemoryStart;
-      return (char) (XEiJ.busExMemoryArray[a] << 8 | (XEiJ.busExMemoryArray[a + 1] & 0xff));
+      return (char) XEiJ.CHAR_VIEW.get (XEiJ.busExMemoryArray, a);
     }
     @Override protected int mmdPls (int a) {
       a -= XEiJ.busExMemoryStart;
-      return XEiJ.busExMemoryArray[a] << 24 | (XEiJ.busExMemoryArray[a + 1] & 0xff) << 16 | (char) (XEiJ.busExMemoryArray[a + 2] << 8 | (XEiJ.busExMemoryArray[a + 3] & 0xff));
+      return (int) XEiJ.INT_VIEW.get (XEiJ.busExMemoryArray, a);
     }
     //リード
     @Override protected byte mmdRbs (int a) throws M68kException {
@@ -371,32 +317,28 @@ public enum MemoryMappedDevice {
      }
     @Override protected int mmdRws (int a) throws M68kException {
        a -= XEiJ.busExMemoryStart;
-       return XEiJ.busExMemoryArray[a] << 8 | (XEiJ.busExMemoryArray[a + 1] & 0xff);
+       return (short) XEiJ.SHORT_VIEW.get (XEiJ.busExMemoryArray, a);
      }
     @Override protected int mmdRwz (int a) throws M68kException {
        a -= XEiJ.busExMemoryStart;
-       return (char) (XEiJ.busExMemoryArray[a] << 8 | (XEiJ.busExMemoryArray[a + 1] & 0xff));
+       return (char) XEiJ.CHAR_VIEW.get (XEiJ.busExMemoryArray, a);
      }
     @Override protected int mmdRls (int a) throws M68kException {
        a -= XEiJ.busExMemoryStart;
-       return XEiJ.busExMemoryArray[a] << 24 | (XEiJ.busExMemoryArray[a + 1] & 0xff) << 16 | (char) (XEiJ.busExMemoryArray[a + 2] << 8 | (XEiJ.busExMemoryArray[a + 3] & 0xff));
+       return (int) XEiJ.INT_VIEW.get (XEiJ.busExMemoryArray, a);
      }
     //ライト
     @Override protected void mmdWb (int a, int d) throws M68kException {
        a -= XEiJ.busExMemoryStart;
-       XEiJ.busExMemoryArray[a    ] = (byte)  d;
+       XEiJ.busExMemoryArray[a] = (byte) d;
      }
     @Override protected void mmdWw (int a, int d) throws M68kException {
        a -= XEiJ.busExMemoryStart;
-       XEiJ.busExMemoryArray[a    ] = (byte) (d >> 8);
-       XEiJ.busExMemoryArray[a + 1] = (byte)  d;
+       XEiJ.SHORT_VIEW.set (XEiJ.busExMemoryArray, a, (short) d);
      }
     @Override protected void mmdWl (int a, int d) throws M68kException {
        a -= XEiJ.busExMemoryStart;
-       XEiJ.busExMemoryArray[a    ] = (byte) (d >> 24);
-       XEiJ.busExMemoryArray[a + 1] = (byte) (d >> 16);
-       XEiJ.busExMemoryArray[a + 2] = (byte) (d >> 8);
-       XEiJ.busExMemoryArray[a + 3] = (byte)  d;
+       XEiJ.INT_VIEW.set (XEiJ.busExMemoryArray, a, d);
      }
   },  //MMD_XMM
 
@@ -415,15 +357,15 @@ public enum MemoryMappedDevice {
     }
     @Override protected int mmdPws (int a) {
       a -= XEiJ.busExMemoryStart;
-      return XEiJ.busExMemoryArray[a] << 8 | (XEiJ.busExMemoryArray[a + 1] & 0xff);
+      return (short) XEiJ.SHORT_VIEW.get (XEiJ.busExMemoryArray, a);
     }
     @Override protected int mmdPwz (int a) {
       a -= XEiJ.busExMemoryStart;
-      return (char) (XEiJ.busExMemoryArray[a] << 8 | (XEiJ.busExMemoryArray[a + 1] & 0xff));
+      return (char) XEiJ.CHAR_VIEW.get (XEiJ.busExMemoryArray, a);
     }
     @Override protected int mmdPls (int a) {
       a -= XEiJ.busExMemoryStart;
-      return XEiJ.busExMemoryArray[a] << 24 | (XEiJ.busExMemoryArray[a + 1] & 0xff) << 16 | (char) (XEiJ.busExMemoryArray[a + 2] << 8 | (XEiJ.busExMemoryArray[a + 3] & 0xff));
+      return (int) XEiJ.INT_VIEW.get (XEiJ.busExMemoryArray, a);
     }
     //リード
     @Override protected byte mmdRbs (int a) throws M68kException {
@@ -445,21 +387,21 @@ public enum MemoryMappedDevice {
          MC68060.catReadHigh (a);
        }
        a -= XEiJ.busExMemoryStart;
-       return XEiJ.busExMemoryArray[a] << 8 | (XEiJ.busExMemoryArray[a + 1] & 0xff);
+       return (short) XEiJ.SHORT_VIEW.get (XEiJ.busExMemoryArray, a);
      }
     @Override protected int mmdRwz (int a) throws M68kException {
        if (MC68060.CAT_ON) {
          MC68060.catReadHigh (a);
        }
        a -= XEiJ.busExMemoryStart;
-       return (char) (XEiJ.busExMemoryArray[a] << 8 | (XEiJ.busExMemoryArray[a + 1] & 0xff));
+       return (char) XEiJ.CHAR_VIEW.get (XEiJ.busExMemoryArray, a);
      }
     @Override protected int mmdRls (int a) throws M68kException {
        if (MC68060.CAT_ON) {
          MC68060.catReadHigh (a);
        }
        a -= XEiJ.busExMemoryStart;
-       return XEiJ.busExMemoryArray[a] << 24 | (XEiJ.busExMemoryArray[a + 1] & 0xff) << 16 | (char) (XEiJ.busExMemoryArray[a + 2] << 8 | (XEiJ.busExMemoryArray[a + 3] & 0xff));
+       return (int) XEiJ.INT_VIEW.get (XEiJ.busExMemoryArray, a);
      }
     //ライト
     @Override protected void mmdWb (int a, int d) throws M68kException {
@@ -467,25 +409,38 @@ public enum MemoryMappedDevice {
          MC68060.catWriteHigh (a);
        }
        a -= XEiJ.busExMemoryStart;
-       XEiJ.busExMemoryArray[a    ] = (byte)  d;
+       XEiJ.busExMemoryArray[a] = (byte) d;
      }
     @Override protected void mmdWw (int a, int d) throws M68kException {
        if (MC68060.CAT_ON) {
          MC68060.catWriteHigh (a);
        }
        a -= XEiJ.busExMemoryStart;
-       XEiJ.busExMemoryArray[a    ] = (byte) (d >> 8);
-       XEiJ.busExMemoryArray[a + 1] = (byte)  d;
+       XEiJ.SHORT_VIEW.set (XEiJ.busExMemoryArray, a, (short) d);
      }
     @Override protected void mmdWl (int a, int d) throws M68kException {
        if (MC68060.CAT_ON) {
          MC68060.catWriteHigh (a);
        }
        a -= XEiJ.busExMemoryStart;
-       XEiJ.busExMemoryArray[a    ] = (byte) (d >> 24);
-       XEiJ.busExMemoryArray[a + 1] = (byte) (d >> 16);
-       XEiJ.busExMemoryArray[a + 2] = (byte) (d >> 8);
-       XEiJ.busExMemoryArray[a + 3] = (byte)  d;
+       XEiJ.INT_VIEW.set (XEiJ.busExMemoryArray, a, d);
+     }
+    //ライン
+    @Override protected void mmdReadLine (byte[] m, int o, int a) throws M68kException {
+       if (MC68060.CAT_ON) {
+         MC68060.catReadLineHigh (a);
+       }
+       System.arraycopy (XEiJ.busExMemoryArray, a - XEiJ.busExMemoryStart,  //from
+                         m, o,  //to
+                         16);  //length
+     }
+    @Override protected void mmdWriteLine (int a, byte[] m, int o) throws M68kException {
+       if (MC68060.CAT_ON) {
+         MC68060.catWriteLineHigh (a);
+       }
+       System.arraycopy (m, o,  //from
+                         XEiJ.busExMemoryArray, a - XEiJ.busExMemoryStart,  //to
+                         16);  //length
      }
   },  //MMD_XM6
 
@@ -1865,27 +1820,15 @@ public enum MemoryMappedDevice {
     }
     @Override protected int mmdPws (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getShort (a);
-      } else {
-        return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-      }
+      return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPwz (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getChar (a);
-      } else {
-        return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-      }
+      return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPls (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getInt (a);
-      } else {
-        return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-      }
+      return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
     }
     //リード
     @Override protected byte mmdRbs (int a) throws M68kException {
@@ -1901,29 +1844,17 @@ public enum MemoryMappedDevice {
     @Override protected int mmdRws (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.tvram;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getShort (a);
-       } else {
-         return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-       }
+       return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRwz (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.tvram;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getChar (a);
-       } else {
-         return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-       }
+       return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRls (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.tvram * 2;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getInt (a);
-       } else {
-         return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-       }
+       return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
      }
     //ライト
     @Override protected void mmdWb (int a, int d) throws M68kException {
@@ -2024,12 +1955,7 @@ public enum MemoryMappedDevice {
          MainMemory.mmrM8[a    ] = (byte) (MainMemory.mmrM8[a    ] & y | (d >> 8) & ~y);
          MainMemory.mmrM8[a + 1] = (byte) (MainMemory.mmrM8[a + 1] & x |  d       & ~x);
        } else {  //同時アクセスなし,ビットマスクなし
-         if (MainMemory.MMR_USE_BYTE_BUFFER) {
-           MainMemory.mmrBuffer.putShort (a, (short) d);
-         } else {
-           MainMemory.mmrM8[a    ] = (byte) (d >> 8);
-           MainMemory.mmrM8[a + 1] = (byte)  d;
-         }
+         XEiJ.SHORT_VIEW.set (MainMemory.mmrM8, a, (short) d);
        }
        //同時アクセスやビットマスクで1ピクセルも書き換えなくても更新することになる
        a = ((a & 0x0001ffff) >> 7) - CRTC.crtR11TxYCurr & 1020;
@@ -2113,14 +2039,7 @@ public enum MemoryMappedDevice {
          MainMemory.mmrM8[a + 2] = (byte) (MainMemory.mmrM8[a + 1] & y | (d >>  8) & ~y);
          MainMemory.mmrM8[a + 3] = (byte) (MainMemory.mmrM8[a + 1] & x |  d        & ~x);
        } else {  //同時アクセスなし,ビットマスクなし
-         if (MainMemory.MMR_USE_BYTE_BUFFER) {
-           MainMemory.mmrBuffer.putInt (a, d);
-         } else {
-           MainMemory.mmrM8[a    ] = (byte) (d >> 24);
-           MainMemory.mmrM8[a + 1] = (byte) (d >> 16);
-           MainMemory.mmrM8[a + 2] = (byte) (d >>  8);
-           MainMemory.mmrM8[a + 3] = (byte)  d;
-         }
+         XEiJ.INT_VIEW.set (MainMemory.mmrM8, a, d);
        }
        //同時アクセスやビットマスクで1ピクセルも書き換えなくても更新することになる
        int b = ((a     & 0x0001ffff) >> 7) - CRTC.crtR11TxYCurr & 1020;
@@ -5432,74 +5351,47 @@ public enum MemoryMappedDevice {
     }
     @Override protected int mmdPws (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getShort (a);
-      } else {
-        return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-      }
+      return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPwz (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getChar (a);
-      } else {
-        return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-      }
+      return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPls (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getInt (a);
-      } else {
-        return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-      }
+      return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
     }
     //リード
     @Override protected byte mmdRbs (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
        a &= XEiJ.BUS_MOTHER_MASK;
-       XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
        return MainMemory.mmrM8[a];
      }
     @Override protected int mmdRbz (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
        a &= XEiJ.BUS_MOTHER_MASK;
-       XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
        return MainMemory.mmrM8[a] & 0xff;
      }
     @Override protected int mmdRws (int a) throws M68kException {
-       return (short) mmdRwz (a);
+       XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
+       a &= XEiJ.BUS_MOTHER_MASK;
+       return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRwz (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
        a &= XEiJ.BUS_MOTHER_MASK;
-       XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
-       int d;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         d = MainMemory.mmrBuffer.getChar (a);
-       } else {
-         d = (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-       }
-       return d;
+       return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRls (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.sram * 2;
        a &= XEiJ.BUS_MOTHER_MASK;
-       XEiJ.mpuClockTime += XEiJ.busWaitTime.sram * 2;
-       int d;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         d = MainMemory.mmrBuffer.getInt (a);
-       } else {
-         d = MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-       }
-       return d;
+       return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
      }
     //ライト
     @Override protected void mmdWb (int a, int d) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
        if (SRAM.smrWriteEnableOn) {
          a &= XEiJ.BUS_MOTHER_MASK;
-         XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
          MainMemory.mmrM8[a] = (byte) d;
          if (a == 0x00ed002b || a == 0x00ed0059) {  //キーボードの配列または字体が変化した
            Keyboard.kbdRepaint ();  //キーボードが表示されているときkbdImageを作り直して再描画する
@@ -5519,9 +5411,7 @@ public enum MemoryMappedDevice {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
        if (SRAM.smrWriteEnableOn) {
          a &= XEiJ.BUS_MOTHER_MASK;
-         XEiJ.mpuClockTime += XEiJ.busWaitTime.sram;
-         MainMemory.mmrM8[a    ] = (byte) (d >> 8);
-         MainMemory.mmrM8[a + 1] = (byte)  d;
+         XEiJ.SHORT_VIEW.set (MainMemory.mmrM8, a, (short) d);
          if (a == (0x00ed002b & -2) || a == (0x00ed0059 & -2)) {  //キーボードの配列または字体が変化した
            Keyboard.kbdRepaint ();  //キーボードが表示されているときkbdImageを作り直して再描画する
          }
@@ -5534,8 +5424,8 @@ public enum MemoryMappedDevice {
      }
     @Override protected void mmdWl (int a, int d) throws M68kException {
        if (SRAM.smrWriteEnableOn) {
-         mmdWw (a    , d >> 16);
-         mmdWw (a + 2, d      );
+         mmdWw (a, d >> 16);
+         mmdWw (a + 2, d);
        } else {
          System.out.printf ("%08X writing $%08X to $%08X in a write-protected state\n", XEiJ.regPC0, d, a);
          if (SRAM.smrSRAMBusErrorOn) {
@@ -5649,27 +5539,15 @@ public enum MemoryMappedDevice {
     }
     @Override protected int mmdPws (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getShort (a);
-      } else {
-        return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-      }
+      return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPwz (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getChar (a);
-      } else {
-        return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-      }
+      return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPls (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getInt (a);
-      } else {
-        return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-      }
+      return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
     }
     //リード
     @Override protected byte mmdRbs (int a) throws M68kException {
@@ -5685,29 +5563,17 @@ public enum MemoryMappedDevice {
     @Override protected int mmdRws (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.rom;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getShort (a);
-       } else {
-         return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-       }
+       return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRwz (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.rom;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getChar (a);
-       } else {
-         return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-       }
+       return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRls (int a) throws M68kException {
        XEiJ.mpuClockTime += XEiJ.busWaitTime.romlong;
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getInt (a);
-       } else {
-         return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-       }
+       return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
      }
   },  //MMD_ROM
 
@@ -5726,27 +5592,15 @@ public enum MemoryMappedDevice {
     }
     @Override protected int mmdPws (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getShort (a);
-      } else {
-        return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-      }
+      return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPwz (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getChar (a);
-      } else {
-        return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-      }
+      return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
     }
     @Override protected int mmdPls (int a) {
       a &= XEiJ.BUS_MOTHER_MASK;
-      if (MainMemory.MMR_USE_BYTE_BUFFER) {
-        return MainMemory.mmrBuffer.getInt (a);
-      } else {
-        return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
-      }
+      return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
     }
     //リード
     @Override protected byte mmdRbs (int a) throws M68kException {
@@ -5777,11 +5631,7 @@ public enum MemoryMappedDevice {
          XEiJ.mpuClockTime += XEiJ.busWaitTime.rom;
        }
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getShort (a);
-       } else {
-         return MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff);
-       }
+       return (short) XEiJ.SHORT_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRwz (int a) throws M68kException {
        if (MC68060.CAT_ON &&
@@ -5791,11 +5641,7 @@ public enum MemoryMappedDevice {
          XEiJ.mpuClockTime += XEiJ.busWaitTime.rom;
        }
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getChar (a);
-       } else {
-         return (char) (MainMemory.mmrM8[a] << 8 | (MainMemory.mmrM8[a + 1] & 0xff));
-       }
+       return (char) XEiJ.CHAR_VIEW.get (MainMemory.mmrM8, a);
      }
     @Override protected int mmdRls (int a) throws M68kException {
        if (MC68060.CAT_ON &&
@@ -5805,11 +5651,18 @@ public enum MemoryMappedDevice {
          XEiJ.mpuClockTime += XEiJ.busWaitTime.romlong;
        }
        a &= XEiJ.BUS_MOTHER_MASK;
-       if (MainMemory.MMR_USE_BYTE_BUFFER) {
-         return MainMemory.mmrBuffer.getInt (a);
+       return (int) XEiJ.INT_VIEW.get (MainMemory.mmrM8, a);
+     }
+    //ライン
+    @Override protected void mmdReadLine (byte[] m, int o, int a) throws M68kException {
+       if (MC68060.CAT_ON) {
+         MC68060.catReadLineMainROM (a);
        } else {
-         return MainMemory.mmrM8[a] << 24 | (MainMemory.mmrM8[a + 1] & 0xff) << 16 | (char) (MainMemory.mmrM8[a + 2] << 8 | (MainMemory.mmrM8[a + 3] & 0xff));
+         XEiJ.mpuClockTime += XEiJ.busWaitTime.romlong << 2;
        }
+       System.arraycopy (MainMemory.mmrM8, a & XEiJ.BUS_MOTHER_MASK,  //from
+                         m, o,  //to
+                         16);  //length
      }
   },  //MMD_RO6
 
@@ -6044,6 +5897,19 @@ public enum MemoryMappedDevice {
     M68kException.m6eDirection = XEiJ.MPU_WR_WRITE;
     M68kException.m6eSize = XEiJ.MPU_SS_LONG;
     throw M68kException.m6eSignal;
+  }
+  //ライン
+  protected void mmdReadLine (byte[] m, int o, int a) throws M68kException {
+    XEiJ.INT_VIEW.set (m, o, mmdRls (a));
+    XEiJ.INT_VIEW.set (m, o + 4, mmdRls (a + 4));
+    XEiJ.INT_VIEW.set (m, o + 8, mmdRls (a + 8));
+    XEiJ.INT_VIEW.set (m, o + 12, mmdRls (a + 12));
+  }
+  protected void mmdWriteLine (int a, byte[] m, int o) throws M68kException {
+    mmdWl (a, (int) XEiJ.INT_VIEW.get (m, o));
+    mmdWl (a + 4, (int) XEiJ.INT_VIEW.get (m, o + 4));
+    mmdWl (a + 8, (int) XEiJ.INT_VIEW.get (m, o + 8));
+    mmdWl (a + 12, (int) XEiJ.INT_VIEW.get (m, o + 12));
   }
 }  //enum MemoryMappedDevice
 
