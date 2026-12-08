@@ -40,8 +40,7 @@ public class LabeledAddress {
   };
   public static final int LBL_VECTOR_LENGTH = 512 + 256 + LBL_VECTOR_SPECIAL.length;  //ベクタの数
 
-  public static final int LBL_MAX_DEVICES = 100;  //デバイスドライバの数の上限
-  public static final int LBL_MAX_PROGRAMS = 100;  //プログラムの数の上限
+  public static final int LBL_MAX_PROGRAMS = 200;  //プログラムの数の上限
 
   public static final String[] LBL_VECTOR_NAME = (
     //ベクタの名前
@@ -831,9 +830,9 @@ public class LabeledAddress {
 
   public static final int[] lblVectorTable = new int[LBL_VECTOR_LENGTH];  //ベクタのアドレス
 
-  public static final String[] lblProgramName = new String[LBL_MAX_DEVICES + LBL_MAX_PROGRAMS];  //デバイスドライバとプログラムの名前
-  public static final int[] lblProgramHead = new int[LBL_MAX_DEVICES + LBL_MAX_PROGRAMS];  //デバイスドライバとプログラムの先頭アドレス
-  public static final int[] lblProgramTail = new int[LBL_MAX_DEVICES + LBL_MAX_PROGRAMS];  //デバイスドライバとプログラムの末尾アドレス
+  public static final String[] lblProgramName = new String[LBL_MAX_PROGRAMS];  //プログラムの名前
+  public static final int[] lblProgramHead = new int[LBL_MAX_PROGRAMS];  //プログラムの先頭アドレス
+  public static final int[] lblProgramTail = new int[LBL_MAX_PROGRAMS];  //プログラムの末尾アドレス
   public static int lblProgramCount;
   public static int lblProgramAge;  //プログラムを更新したときインクリメントするカウンタ。同期に使う
 
@@ -870,98 +869,59 @@ public class LabeledAddress {
     int btm = MainMemory.mmrHumanBtm ();  //Human68kのメモリ管理の末尾
     int pmm = MainMemory.mmrHumanPmm ();  //Human68kの実行中のプロセスのメモリ管理テーブル
     int nul = MainMemory.mmrHumanNul ();  //Human68kのNULデバイスドライバ
-    if (top >= 0 && btm >= 0 && pmm >= 0 && nul >= 0) {  //すべて確認できた
-      //デバイスドライバのリストを作る
-      int devEnd = MC68060.mmuPeekLongData (top + 8, 1);  //HUMAN.SYSの未使用領域の先頭
-      for (int a = nul, i = 0; a < devEnd && i < LBL_MAX_DEVICES; i++) {
-        int b = MC68060.mmuPeekLongData (a, 1);  //次のデバイスドライバの先頭
-        if (b < 0 || devEnd < b) {  //最後のデバイスドライバまたはHUMAN.SYSの外
-          b = devEnd;
+    if (0 <= top && 0 <= btm && 0 <= pmm && 0 <= nul) {  //確認できた
+      int humanEnd = MC68060.mmuPeekLongData (top + 8, 1);  //Human68kの末尾
+      //Human68kの中にあるCLOCKデバイスより後の最初のデバイスドライバを求める
+      //  CLOCKデバイスは0x1cb6と一致しているはずだが念のためNULデバイスから辿る
+      int firstDev = -1;  //最初のデバイスドライバ
+      int dev = MC68060.mmuPeekLongData (nul, 1);  //NULデバイスの次のデバイスドライバ
+      while (dev != -1 && dev < humanEnd) {
+        if (MC68060.mmuPeekLongData (dev + 14, 1) == ('C' << 24 | 'L' << 16 | 'O' << 8 | 'C') &&
+            MC68060.mmuPeekLongData (dev + 18, 1) == ('K' << 24 | ' ' << 16 | ' ' << 8 | ' ')) {  //CLOCKデバイス
+          dev = MC68060.mmuPeekLongData (dev, 1);  //次のデバイスドライバ
+          if (dev != -1 && dev < humanEnd) {  //Human68kの中にある
+            firstDev = dev;
+          }
+          break;
         }
-        int l = 8;
-        for (; l > 0 && MC68060.mmuPeekByteSignData (a + (14 - 1) + l, 1) == ' '; l--) {
-        }
-        lblProgramName[count] = MC68060.mmuPeekStringL (new StringBuilder (), a + 14, l, 1).toString ();  //デバイス名
-        lblProgramHead[count] = a;
-        lblProgramTail[count] = b;
-        count++;
-        a = b;
+        dev = MC68060.mmuPeekLongData (dev, 1);  //次のデバイスドライバ
       }
-      //プログラムのリストを作る
-      //  メモリ管理テーブル
-      //       0.l      直前のメモリ管理テーブルのアドレス(なければ0)
-      //       4.l      このブロックを確保したプロセスのメモリ管理テーブルのアドレス
-      //                最上位1バイト
-      //                  0x00  通常のメモリブロック
-      //                  0xfd  _S_PROCESSによるサブのメモリ管理の親のメモリブロック
-      //                  0xff  常駐したプロセスのメモリブロック
-      //       8.l      このブロックの未使用領域の先頭
-      //                  メモリブロックの確保
-      //                    既存のメモリブロックの中から十分な未使用領域を持つものを選ぶ
-      //                    未使用領域の先頭に新しいメモリ管理テーブルを構築して前後のメモリ管理テーブルのリストに挿入する
-      //                  メモリブロックの開放
-      //                    メモリ管理テーブルをリストから切り離す
-      //                    切り離したメモリ管理テーブルの先頭から直後のメモリブロックの手前までを直前のメモリブロックの未使用領域に取り込む
-      //      12.l      直後のメモリ管理テーブルのアドレス(なければ0)
-      //                  直後のメモリ管理テーブルがあるときはこのブロックの未使用領域の末尾
-      //                  このメモリブロックが末尾のときは[0x00001c00]をこのブロックの未使用領域の末尾とみなす
-      //     (16バイト)
-      //  プロセス管理テーブル
-      //      16.l      環境の領域のアドレス
-      //      20.l      _EXITVCのベクタ(親の_EXECの直後)
-      //      24.l      _CTRLVCのベクタ
-      //      28.l      _ERRJVCのベクタ
-      //      32.l      コマンドラインのアドレス
-      //      36.b[12]  ハンドラの使用状況
-      //      48.l      bssの先頭
-      //      52.l      ヒープの先頭
-      //      56.l      スタックエリアの先頭
-      //      60.l      親のUSP
-      //      64.l      親のSSP
-      //      68.w      親のSR
-      //      70.w      アボート時のSR
-      //      72.l      アボート時のSSP
-      //      76.l      TRAP#10のベクタ
-      //      80.l      TRAP#11のベクタ
-      //      84.l      TRAP#12のベクタ
-      //      88.l      TRAP#13のベクタ
-      //      92.l      TRAP#14のベクタ
-      //      96.l      OSフラグ(-1=CONFIG.SYSのSHELLで起動,0=その他)
-      //     100.b      モジュール番号
-      //     101.b[3]   未定義
-      //     104.l      子プロセスのメモリ管理テーブル
-      //     108.l[5]   予約
-      //     128.b[68]  実行ファイルのパス
-      //     196.b[24]  実行ファイルのファイル名
-      //     220.l[9]   予約
-      //    (256バイト)
-      //!!! human100,human101はプロセス管理テーブルの構造が異なる
-      //
-      //  HUMAN.SYSから末尾のメモリブロックまで、常駐しているプロセスを記録しながら、直後のメモリ管理テーブルを辿る
-      //  実行中のプロセスからHUMAN.SYSまで、プロセスを記録しながら、メモリブロックを確保したプロセスのメモリ管理テーブルを遡る
-      //
-      //  名前はプロセス管理テーブルにある主ファイル名以下0x00の手前までをSJISから変換した文字列
-      //  先頭はプロセス管理テーブルの直後
-      //  末尾はメモリ管理テーブルにある未使用領域の先頭
-      //
-      //  Human68kのメモリ管理が壊れているときは辿れるところまで表示する
-      //  Human68kのメモリ管理が壊れたためにX68000が暴走したときでもエミュレータが一緒になってハングアップしてはならない
-      //
-      //HUMAN.SYSから末尾のメモリブロックまで、常駐しているプロセスを記録しながら、直後のメモリ管理テーブルを辿る
-      for (int a = top; 0 < a && a < btm; a = MC68060.mmuPeekLongData (a + 12, 1)) {
-        if ((MC68060.mmuPeekByteSignData (a + 4, 1) & 0xe0) == 0xe0) {  //常駐したプロセスのメモリ管理テーブル
-          lblProgramName[count] = MC68060.mmuPeekStringL (new StringBuilder (), a + 196, MC68060.mmuPeekStrlen (a + 196, 24, 1), 1).toString ();
-          lblProgramHead[count] = a == top ? 0x00000000 : a + 256;  //HUMAN.SYSだけ絶対アドレスで表示するため先頭を0x00000000に変更する
-          lblProgramTail[count] = MC68060.mmuPeekLongData (a + 8, 1);
+      //デバイスドライバを追加する
+      if (0 <= firstDev) {
+        dev = firstDev;
+        while (dev != -1 && dev < humanEnd && count < LBL_MAX_PROGRAMS) {
+          int nextDev = MC68060.mmuPeekLongData (dev, 1);  //次のデバイスドライバ
+          int nameLength = 8;
+          while (0 < nameLength &&
+                 MC68060.mmuPeekByteSignData (dev + 14 + nameLength - 1, 1) == ' ') {
+            nameLength--;
+          }
+          lblProgramName[count] = MC68060.mmuPeekStringL (new StringBuilder (), dev + 14, nameLength, 1).toString ();  //デバイス名
+          lblProgramHead[count] = dev;  //先頭
+          lblProgramTail[count] = 0 <= nextDev && nextDev < humanEnd ? nextDev : humanEnd;  //末尾
+          count++;
+          dev = nextDev;  //次のデバイスドライバ
+        }
+      }
+      //常駐プログラムを追加する
+      int mem = MC68060.mmuPeekLongData (top + 12, 1);  //Human68kの次のメモリブロック
+      while (mem != 0 && mem < btm && count < LBL_MAX_PROGRAMS) {
+        if ((MC68060.mmuPeekByteSignData (mem + 4, 1) & 0xe0) == 0xe0) {  //常駐したプロセスのメモリ管理テーブル
+          lblProgramName[count] = MC68060.mmuPeekStringL (new StringBuilder (), mem + 196, MC68060.mmuPeekStrlen (mem + 196, 24, 1), 1).toString ();  //プログラム名
+          lblProgramHead[count] = mem + 256;  //先頭
+          lblProgramTail[count] = MC68060.mmuPeekLongData (mem + 8, 1);  //末尾
           count++;
         }
+        mem = MC68060.mmuPeekLongData (mem + 12, 1);  //次のメモリブロック
       }
-      //実行中のプロセスからHUMAN.SYSまで、プロセスを記録しながら、メモリブロックを確保したプロセスのメモリ管理テーブルを遡る
-      for (int a = pmm; 0 < a && a < btm; a = MC68060.mmuPeekLongData (a + 4, 1)) {
-        lblProgramName[count] = MC68060.mmuPeekStringL (new StringBuilder (), a + 196, MC68060.mmuPeekStrlen (a + 196, 24, 1), 1).toString ();
-        lblProgramHead[count] = a == top ? 0x00000000 : a + 256;  //HUMAN.SYSだけ絶対アドレスで表示するため先頭を0x00000000に変更する
-        lblProgramTail[count] = MC68060.mmuPeekLongData (a + 8, 1);
+      //プロセスを追加する
+      mem = pmm;  //実行中のプロセス
+      while (mem != 0 && count < LBL_MAX_PROGRAMS) {
+        lblProgramName[count] = MC68060.mmuPeekStringL (new StringBuilder (), mem + 196, MC68060.mmuPeekStrlen (mem + 196, 24, 1), 1).toString ();  //プログラム名
+        lblProgramHead[count] = mem + 256;  //先頭
+        lblProgramTail[count] = mem == top && 0 <= firstDev ? firstDev : MC68060.mmuPeekLongData (mem + 8, 1);  //末尾
         count++;
+        mem = MC68060.mmuPeekLongData (mem + 4, 1);  //親プロセス
       }
     }
     lblProgramCount = count;

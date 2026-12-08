@@ -173,25 +173,29 @@ public class SoundSource {
           ADPCM.pcmZeroPreviousData = ADPCM.pcmEncodedData == 0x00 || ADPCM.pcmEncodedData == 0x88 ? ADPCM.pcmEncodedData : -1;
         }
         ADPCM.pcmEncodedData = -1;
-        if (false) {  //下位4bitの飽和処理を行わない
-          //  クリッピングの範囲が0x8000..0x7ff0ではなく0x8000..0x7fffになる
-          int m = ADPCM.pcmDecodedData1 + delta1;
-          ADPCM.pcmInterpolationEngine.write ((short) m == m ? m : (m = m >> -1 ^ 32767));
-          m += delta2;
-          ADPCM.pcmInterpolationEngine.write ((short) m == m ? m :      m >> -1 ^ 32767);
-        } else {  //本来の範囲でクリッピングを行う
+        if (ADPCM.pcmPointer < ADPCM.PCM_BUFFER_LIMIT) {
           int m;
           ADPCM.pcmInterpolationEngine.write (m = Math.max (-2048 << 4, Math.min (2047 << 4, ADPCM.pcmDecodedData1 + delta1)));
           ADPCM.pcmInterpolationEngine.write (    Math.max (-2048 << 4, Math.min (2047 << 4, m               + delta2)));
+        } else {
+          int m = Math.max (-2048 << 4, Math.min (2047 << 4, ADPCM.pcmDecodedData1 + delta1));
+          ADPCM.pcmDecodedData1 = Math.max (-2048 << 4, Math.min (2047 << 4, m + delta2));
         }
       } else {  //有効なPCMデータがないとき
         int m = ADPCM.pcmDecodedData1;
         if (ADPCM.PCM_DECAY_ON) {  //減衰させる
-          ADPCM.pcmInterpolationEngine.write (m += (m >>> 31) - (-m >>> 31));
-          ADPCM.pcmInterpolationEngine.write (m +  (m >>> 31) - (-m >>> 31));
+          if (ADPCM.pcmPointer < ADPCM.PCM_BUFFER_LIMIT) {
+            ADPCM.pcmInterpolationEngine.write (m += (m >>> 31) - (-m >>> 31));
+            ADPCM.pcmInterpolationEngine.write (m +  (m >>> 31) - (-m >>> 31));
+          } else {
+            m += (m >>> 31) - (-m >>> 31);
+            ADPCM.pcmDecodedData1 = m + (m >>> 31) - (-m >>> 31);
+          }
         } else {  //同じデータを繰り返す
-          ADPCM.pcmInterpolationEngine.write (m);
-          ADPCM.pcmInterpolationEngine.write (m);
+          if (ADPCM.pcmPointer < ADPCM.PCM_BUFFER_LIMIT) {
+            ADPCM.pcmInterpolationEngine.write (m);
+            ADPCM.pcmInterpolationEngine.write (m);
+          }
         }
       }
       //次の割り込み時刻を設定する

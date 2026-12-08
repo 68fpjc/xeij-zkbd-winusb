@@ -14,12 +14,15 @@ package xeij;
 
 import java.awt.*;
 import java.awt.datatransfer.*;
+import java.awt.desktop.*;
 import java.awt.dnd.*;
 import java.awt.event.*;
 import java.awt.geom.*;
 import java.awt.image.*;
 import java.io.*;
+import java.lang.invoke.*;  //MethodHandles,VarHandle
 import java.net.*;
+import java.nio.*;  //ByteOrder;
 import java.nio.charset.*;
 import java.nio.file.*;
 import java.util.*;
@@ -46,12 +49,12 @@ public class XEiJ {
 
   //名前とバージョン
   public static final String PRG_TITLE = "XEiJ (X68000 Emulator in Java)";  //タイトル
-  public static final String PRG_VERSION = "0.26.11.08";  //バージョン
+  public static final String PRG_VERSION = "0.26.12.08";  //バージョン
   public static final String PRG_AUTHOR = "Makoto Kamada";  //作者
   public static final String PRG_WEBPAGE = "https://stdkmd.net/xeij/";  //ウェブページ
 
   public static final String PRG_JAVA_VENDOR = "Oracle Corporation";  //動作を確認しているJavaのベンダー
-  public static final String PRG_JAVA_VERSION = "27.0.1.0.3";  //動作を確認しているJavaのバージョン
+  public static final String PRG_JAVA_VERSION = "27.0.1.1";  //動作を確認しているJavaのバージョン
   public static final String PRG_OS_ARCH = "amd64";  //動作を確認しているOSのアーキテクチャ
   public static final String PRG_OS_NAME = "Windows 11";  //動作を確認しているOSの名前
   public static final String PRG_JAVA_MINIMUM_REQUIRED = "27";  //Javaの最低要件
@@ -114,6 +117,13 @@ public class XEiJ {
   //    static final int[] XXX={～}で書いておいてPerlスクリプトで文字列に変換する
   //    final int[]をchar[]に変更すると動作が遅くなる場合があることに注意する
   //    perl misc/itoc.pl xeij/???.java XXX
+
+  public static final VarHandle CHAR_VIEW =
+    MethodHandles.byteArrayViewVarHandle (char[].class, ByteOrder.BIG_ENDIAN);
+  public static final VarHandle SHORT_VIEW =
+    MethodHandles.byteArrayViewVarHandle (short[].class, ByteOrder.BIG_ENDIAN);
+  public static final VarHandle INT_VIEW =
+    MethodHandles.byteArrayViewVarHandle (int[].class, ByteOrder.BIG_ENDIAN);
 
 
 
@@ -4552,6 +4562,23 @@ public class XEiJ {
         }
       });
 
+    //終了ハンドラ
+    //  macOSのCommand+QはWindowListener.windowClosingを通らない
+    //  Thanks, Hiroyuki Iwatsuki
+    //  https://x.com/iwadon/status/2122730954078978079
+    if (Desktop.isDesktopSupported () &&
+        Desktop.getDesktop ().isSupported (Desktop.Action.APP_QUIT_HANDLER)) {
+      Desktop.getDesktop ().setQuitHandler ((qe, qr) -> {
+        SwingUtilities.invokeLater (() -> {
+          if (PowerControl.PWC_ON) {
+            PowerControl.pwcQuit ();
+          } else {
+            prgTini ();
+          }
+        });
+      });
+    }
+
     //コンポーネントリスナー
     //  エクスクルーシブマウスモードのときに使うパネルの座標を得る
     //  全画面表示のON/OFFを行ったときcomponentMovedが呼ばれないことがあるのでcomponentResizedでもパネルの座標を得る
@@ -7037,9 +7064,9 @@ public class XEiJ {
     if (MC68060.CAT_ON) {
       if (Model.MPU_MC68LC060 <= currentMPU) {  //68LC060,68060
         MC68060.catMainLongTime = mpuCycleUnit * 13;
-        MC68060.catMainLineTime = mpuCycleUnit * 45;
+        MC68060.catMainLineTime = mpuCycleUnit * (18 + 9 + 9 + 9);
         MC68060.catHighLongTime = mpuCycleUnit * 9;
-        MC68060.catHighLineTime = mpuCycleUnit * 15;
+        MC68060.catHighLineTime = mpuCycleUnit * (6 + 3 + 3 + 3);
       }
     }
   }  //mpuSetWait
@@ -7283,9 +7310,23 @@ public class XEiJ {
           //mpuSFC = mpuDFC = mpuCACR = mpuBUSCR = mpuUSP = mpuVBR = mpuURP = mpuSRP = 0;
           mpuPCR = 0x04300500 | MPU_060_REV << 8;
           mpuCacheOn = (mpuCACR & 0x80008000) != 0;
-          if (MC68060.CAT_ON) {
+          if (MC68060.CAT_ON ||
+              MC68060.BRP_ON ||
+              MC68060.SSD_ON ||
+              MC68060.WPL_ON) {
             if (Model.MPU_MC68LC060 <= currentMPU) {  //68LC060,68060
-              MC68060.catReset ();
+              if (MC68060.CAT_ON) {
+                MC68060.catReset ();
+              }
+              if (MC68060.BRP_ON) {
+                MC68060.brpReset ();
+              }
+              if (MC68060.SSD_ON) {
+                MC68060.ssdReset ();
+              }
+              if (MC68060.WPL_ON) {
+                MC68060.wplReset ();
+              }
             }
           }
 
@@ -7411,7 +7452,12 @@ public class XEiJ {
       //コアの所要時間(ns)
       double coreNano0 = (double) mpuTotalNano;
       mpuTotalNano = 0L;
-      double coreNanoA = (coreNano0 * 2.0 + mpuCoreNano1 + mpuCoreNano2) * 0.25;  //コアの所要時間(ns)
+      double coreNanoA = (coreNano0 +
+                          mpuCoreNano1 +
+                          mpuCoreNano2 +
+                          Math.max (coreNano0,
+                                    Math.max (mpuCoreNano1,
+                                              mpuCoreNano2))) * 0.25;  //コアの所要時間(ns)
       mpuCoreNano2 = mpuCoreNano1;
       mpuCoreNano1 = coreNano0;
       //現在の負荷率(%)

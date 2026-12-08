@@ -2,7 +2,7 @@
 //  FEFunction.java
 //    en:FE function
 //    ja:FEファンクション
-//  Copyright (C) 2003-2024 Makoto Kamada
+//  Copyright (C) 2003-2026 Makoto Kamada
 //
 //  This file is part of the XEiJ (X68000 Emulator in Java).
 //  You can use, modify and redistribute the XEiJ if the conditions are met.
@@ -23,7 +23,7 @@ public class FEFunction {
 
   public static final boolean FPK_DEBUG_TRACE = false;
 
-  public static final int FPK_CLOCK = 80;  //一律に80サイクルかかることにする
+  public static final int FPK_CLOCK = 20;  //一律に20サイクルかかることにする
 
   public static final boolean FPK_FPCP_NAN = true;  //true=JavaのNaN(0x7ff8000000000000L,0x7fc00000)をFPCPのNaN(0x7fffffffffffffffL,0x7fffffff)に変換する
 

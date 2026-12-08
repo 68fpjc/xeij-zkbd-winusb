@@ -100,7 +100,9 @@ public class ADPCM {
   public static int pcmDecoderPointer;  //予測指標。0..48
 
   //バッファ
-  public static final int[] pcmBuffer = new int[SoundSource.SND_CHANNELS * (PCM_BLOCK_SAMPLES + PCM_MAX_REPEAT * 2)];  //出力バッファ。ステレオのときはleft→rightの順序
+  public static final int PCM_BUFFER_LIMIT = SoundSource.SND_CHANNELS * (PCM_BLOCK_SAMPLES + PCM_MAX_REPEAT * 2);
+  public static final int PCM_BUFFER_LENGTH = SoundSource.SND_CHANNELS * (PCM_BLOCK_SAMPLES + PCM_MAX_REPEAT * 4);
+  public static final int[] pcmBuffer = new int[PCM_BUFFER_LENGTH];  //出力バッファ。ステレオのときはleft→rightの順序
   public static int pcmPointer;  //出力バッファの中を遷移するポインタ
 
   //タイマ
